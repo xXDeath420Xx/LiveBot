@@ -50,7 +50,8 @@ test('the main bot skips servers a custom bot serves, before any achievement is 
     const jg = join.indexOf('shouldIgnoreGuild(member.guild.id)');
     assert.ok(jg > 0 && jg < join.indexOf("'early_adopter'"), 'joins: guard before early_adopter / trailblazer');
     assert.match(src('events/interactionCreate.js'), /interaction\.client\.isDefaultBot && interaction\.guildId && (?:!String\(interaction\.customId \|\| ''\)\.startsWith\('sblineup:'\) && )?await shouldIgnoreGuild\(interaction\.guildId\)/, 'commands (economy, gambling, every hook) are answered by one bot only');
-    assert.match(src('events/guildCreate.js'), /INSERT INTO guild_bot_mapping/, 'a custom bot joining a server maps it, so the main bot stands back there');
+    assert.match(src('events/guildCreate.js'), /await mapOnJoin\(guild\.id, botId/, 'a custom bot joining a server maps it, so the main bot stands back there');
+    assert.match(src('core/custom-bot-mapping.js'), /INSERT INTO guild_bot_mapping/, 'and the row is written there');
 });
 
 test('a feature award uses the bot that handled it; a client without managers falls back to the server\'s bot', async () => {

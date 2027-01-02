@@ -11,6 +11,21 @@ import {
 } from 'discord.js';
 import { plan, apply, detectBots, executeAll } from '../../core/takeover-manager.js';
 import { getLatestScan } from '../../core/guild-analyzer.js';
+import { soakWaiverTyped, SOAK_PHRASE } from '../../core/bot-retirement.js';
+
+/**
+ * `/takeover execute` typed as text, with the phrase and the server name not given by name: the words are
+ * dealt out to the options in order, so the phrase ends up in `confirm` or `exclude`, or split over two of them.
+ */
+export function soakPhraseMisplaced(confirm, waiver, exclude) {
+  if (soakWaiverTyped(waiver)) return false;
+  const phrase = new RegExp(`(^|\\s)${SOAK_PHRASE.split(/\s+/).join('\\s+')}(\\s|$)`, 'i');
+  return phrase.test([confirm, waiver, exclude].filter(v => v != null).join(' '));
+}
+
+/** How to give the two confirmations so that each reaches its own option, in the boxes or typed. */
+export const howToGive = (serverName) => `Give each by its name: \`confirm:${serverName}\` and \`waive-soak:${SOAK_PHRASE}\`. `
+  + `Typed as text that is: \`takeover execute confirm:${serverName} waive-soak:${SOAK_PHRASE}\`.`;
 import { isSuperAdmin } from '../../utils/constants.js';
 import logger from '../../utils/logger.js';
 import { logFeatureEvent, userLabel } from '../../core/feature-log.js';
@@ -42,7 +57,7 @@ function renderPlan(p) {
     const detail = s.blocked ? `\n   ⛔ ${s.blocked}` : (s.note ? `\n   ↳ ${s.note}` : '');
     const target = s.channelName && s.channelName !== '—' ? ` → #${s.channelName}` : '';
     const extra = s.key === 'counting' && !s.blocked
-      ? `\n   ↳ resumes at **${s.lastNumber + 1}**, ${s.failMode === 'delete' ? 'wrong numbers deleted, never resets' : 'resets on a wrong number'}` +
+      ? `\n   ↳ resumes at **${(Number(s.lastNumber) || 0) + 1}**, ${s.failMode === 'delete' ? 'wrong numbers deleted, never resets' : 'resets on a wrong number'}` +
         `${s.deleteChatter ? ', chatter deleted' : ''}`
       : '';
     return `${icon} **${s.label}**${target}${replaces}${extra}${detail}`;
@@ -66,14 +81,14 @@ function renderPlan(p) {
   if (p.unreplaceable.length) {
     embed.addFields({
       name: '⚠️ Cannot be replaced — keep these bots',
-      value: p.unreplaceable.map(b => `• **${b.name}** — ${b.why}`).join('\n').slice(0, 1024),
+      value: p.unreplaceable.map(b => `• **${b.name}** — ${b.why ?? 'nothing of ours does its job'}`).join('\n').slice(0, 1024),
     });
   }
 
   const redundant = p.bots.filter(b => b.feature && p.steps.some(s => s.replaces === b.name && (s.done || !s.blocked)));
   if (redundant.length) {
     embed.addFields({
-      name: 'Safe to remove once applied (kick them yourself)',
+      name: 'Ready for the removal checks once applied',
       value: redundant.map(b => `• ${b.name} \`${b.id}\``).join('\n').slice(0, 1024),
     });
   }
@@ -103,8 +118,8 @@ export default {
       .setDescription('Run the ENTIRE takeover in one go: config, panels, tree fire, and remove every incumbent.')
       .addStringOption(o => o.setName('confirm')
         .setDescription('Type the server name EXACTLY to run for real. Leave blank for a dry run (changes nothing).'))
-      .addBooleanOption(o => o.setName('waive-soak')
-        .setDescription('Skip the 24h parity soak on removals — the wait only, never the parity checks (default: no)'))
+      .addStringOption(o => o.setName('waive-soak')
+        .setDescription('Type SKIP SOAK to skip the 24h wait on removals. Only the wait, never the parity checks'))
       .addStringOption(o => o.setName('exclude')
         .setDescription('Comma-separated bot IDs to leave alone (after reading a dry run)'))),
 
@@ -124,7 +139,7 @@ export default {
       const embed = new EmbedBuilder().setColor(COLOR).setTitle('Known bots in this server')
         .setDescription(bots.map(b => b.feature
           ? `✅ **${b.name}** — we cover this (\`${b.feature}\`)`
-          : `⚠️ **${b.name}** — ${b.why}`).join('\n').slice(0, 4000));
+          : `⚠️ **${b.name}** — ${b.why ?? 'nothing of ours does its job'}`).join('\n').slice(0, 4000));
       return interaction.editReply({ embeds: [embed] });
     }
 
@@ -139,19 +154,36 @@ export default {
       const norm = (s) => String(s ?? '').replace(/[’‘‛]/g, "'").replace(/[“”]/g, '"').trim();
       const confirm = interaction.options.getString('confirm');
       const live = !!confirm && norm(confirm) === norm(guild.name);
+      // Typed without names (`takeover execute My Server SKIP SOAK`) the words land in the wrong options: the
+      // refusal used to say that the server name did not match, and not how to give the phrase.
+      if (soakPhraseMisplaced(live ? null : confirm, interaction.options.getString('waive-soak'), interaction.options.getString('exclude'))) {
+        return interaction.editReply(`The words ${SOAK_PHRASE} were not read as \`waive-soak\`, so nothing ran. ${howToGive(guild.name)}`);
+      }
       if (confirm && !live) {
-        return interaction.editReply(`That did not match. To run for real, type the server name exactly: **${guild.name}**. Nothing ran.`);
+        return interaction.editReply(`That did not match. To run for real, type the server name exactly: **${guild.name}**. Nothing ran. ${howToGive(guild.name)}`);
       }
       // Default no, like the dashboard, which asks for SKIP SOAK (H-809; it defaulted to yes here).
-      const waiveSoak = interaction.options.getBoolean('waive-soak') ?? false;
+      // The same phrase the dashboard asks for. Anything else typed here is refused, not read as "no".
+      const typedWaiver = interaction.options.getString('waive-soak');
+      if (typedWaiver != null && !soakWaiverTyped(typedWaiver)) {
+        return interaction.editReply(`To skip the 24h wait, \`waive-soak\` must be exactly: ${SOAK_PHRASE}. Nothing was changed. Leave it empty to keep the wait. ${howToGive(guild.name)}`);
+      }
+      const waiveSoak = typedWaiver != null;
       const exclude = (interaction.options.getString('exclude') ?? '').split(',').map(s => s.trim()).filter(Boolean);
 
       // The scan is needed by BOTH paths, not just the live one: the dry run's whole job is to
       // predict the gates, and the evidence gate reads the scan. Fetching it only for live runs is
       // what made the dry run report "no completed scan" for every bot and predict nothing would run.
-      const scan = await getLatestScan(guild.id).catch(() => null);
+      // A scan that cannot be read is said to be unreadable. It used to read as "no scan", and the dry run then
+      // predicted with none and did not say so.
+      let scan;
+      try { scan = await getLatestScan(guild.id); }
+      catch (err) {
+        logger.error(`[Takeover] could not read the scan of ${guild.id}: ${err.message}`);
+        return interaction.editReply('The scan of this server could not be read just now. Nothing was changed. Run this again in a minute.');
+      }
       if (live && scan?.status !== 'complete') {
-        return interaction.editReply('A completed scan is required before a real run. Run the dashboard scan (`?page=takeover` → Scan) to completion, then try again.');
+        return interaction.editReply('A finished scan is required before a real run. On the dashboard, open "Replace other bots", press "Start scan" under "Scan the server", wait for it to end, then run this again.');
       }
       const scanId = scan?.status === 'complete' ? scan.id : undefined;
 
@@ -173,10 +205,12 @@ export default {
       }).join('\n');
 
       const embed = new EmbedBuilder()
-        .setColor(res.dryRun ? COLOR : 0x57F287)
+        .setColor(res.dryRun || !res.willRunCount ? COLOR : 0x57F287)
         .setTitle(res.dryRun
           ? `Dry run — ${res.willRunCount}/${res.order.length} will run (nothing changed)`
-          : `Takeover executed — ${res.willRunCount}/${res.order.length} actions`)
+          // A run in which nothing could run is not "executed" in green.
+          : res.willRunCount ? `Takeover executed — ${res.willRunCount}/${res.order.length} actions`
+            : `Nothing was changed — 0 of ${res.order.length} actions could run`)
         .setDescription((lines || 'Nothing to do.').slice(0, 3600))
         .setFooter({ text: res.dryRun
           ? `Nothing was changed. Re-run with confirm:${guild.name} to do it for real.`
@@ -263,7 +297,7 @@ export async function handleTakeoverButton(interaction) {
   }
 
   const icon = { applied: '✅', 'already-done': '⏭️', blocked: '⛔', failed: '❌' };
-  const body = results.map(r => `${icon[r.outcome]} **${r.label}**${r.error ? ` — ${r.error}` : ''}`).join('\n')
+  const body = results.map(r => `${icon[r.outcome] ?? '⛔'} **${r.label}**${r.error ? ` — ${r.error}` : icon[r.outcome] ? '' : ` — ${r.outcome}`}`).join('\n')
     || 'Nothing to do.';
   const applied = results.filter(r => r.outcome === 'applied').length;
   if (applied) {
@@ -281,17 +315,18 @@ export async function handleTakeoverButton(interaction) {
   }
 
   const embed = new EmbedBuilder().setColor(applied ? 0x57F287 : COLOR)
-    .setTitle('Takeover applied')
+    .setTitle(applied ? 'Takeover applied' : 'Nothing was applied')
     .setDescription(body.slice(0, 4000))
-    .setFooter({ text: `${applied} step(s) applied · no messages were posted or deleted` });
+    .setFooter({ text: `${applied} of ${results.length} step(s) applied` });
 
   await interaction.editReply({ embeds: [embed], components: [] });
 
   const redundant = entry.plan.bots.filter(b => b.feature && results.some(r => r.replaces === b.name && r.outcome === 'applied'));
   if (redundant.length) {
     await interaction.followUp({
-      content: '**Now safe to remove:** ' + redundant.map(b => `${b.name} (\`${b.id}\`)`).join(', ') +
-        '\nKick them yourself when you have verified ours is behaving.',
+      // Applied is not removable: the removal has checks of its own, and they are run on the dashboard.
+      content: '**Ready for the removal checks:** ' + redundant.map(b => `${b.name} (\`${b.id}\`)`).join(', ') +
+        '\nOn the dashboard, open "Replace other bots". Under "What we found", open each of them and press "Remove this bot" once its checks pass.',
       ...EPHEMERAL,
     }).catch(() => {});
   }

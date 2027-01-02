@@ -88,7 +88,7 @@ export const FEATURES = Object.freeze({
   // not name read as one we could not replace.
   proxy:           { label: 'Proxy members (plural systems, characters)', replacement: '/proxy member add, /proxy front switch', kind: 'manual', page: 'proxy' },
   tts:             { label: 'Text to speech in voice', replacement: '/voice reader enable (and /tools tts speak)', kind: 'manual', page: 'voice-reader' },
-  reminders:       { label: 'Reminders',              replacement: '/notes remind me, or channel reminders on the dashboard', kind: 'manual', page: 'reminders' },
+  reminders:       { label: 'Reminders',              replacement: '/notes remind me', kind: 'manual', page: 'reminders' },
   sticky:          { label: 'Sticky messages',        replacement: '/notes sticky set',       kind: 'manual',   page: 'sticky' },
   stat_channels:   { label: 'Stat counter channels',  replacement: 'Stat display channels',   kind: 'manual',   page: 'stat-displays' },
   auto_purge:      { label: 'Scheduled channel clears', replacement: 'Auto purge',            kind: 'manual',   page: 'auto-purge' },
@@ -545,14 +545,23 @@ export function resolveBotMeta(botId, name, selfId = null) {
   for (const e of ENTRIES) {
     if (e.aliases.some(re => re.test(raw))) return e;
   }
-  // Then a prefix match on the catalog name, which catches decorated webhook personas
-  // (`Dyno™ #changelogs` → `dyno`).
+  // Then the catalog name at the start of the name, which catches decorated webhook personas
+  // (`Dyno™ #changelogs` → `dyno`). The name has to END there: a bare "starts with" took every bot whose
+  // name begins with a known one for that bot ("Dynomite" for Dyno), with its features and its removal plan.
   const needle = nameKey(raw);
   for (const e of ENTRIES) {
     const known = nameKey(e.name);
-    if (known.length >= 3 && (needle === known || needle.startsWith(known))) return e;
+    if (known.length >= 3 && (needle === known || startsWithName(raw, e.name))) return e;
   }
   return null;
+}
+
+/** Does `raw` begin with the whole name `known`, and not with a longer word that begins the same way? */
+export function startsWithName(raw, known) {
+  const words = (v) => String(v ?? '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  const [have, want] = [words(raw), words(known)];
+  if (!want.length || have.length <= want.length) return false;
+  return want.every((w, i) => have[i] === w);
 }
 
 /** Every feature key we offer. What an unrecognised bot's messages are read against. */

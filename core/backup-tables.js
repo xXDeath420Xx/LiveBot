@@ -95,7 +95,7 @@ export const SETTINGS = Object.freeze({
     phishing_config: { guard: 'phishing protection', lists: 'whitelist_domains exempt_channels everyone_allowed_roles', live: 'breaker_tripped_at esc_installed_rule_id' },
     link_policy_config: { guard: 'link filter', lists: 'exempt_channel_ids', live: 'deleted_count review_count' },
     commission_spam_config: { guard: 'commission filter', lists: 'phrases', live: 'deleted_count soft_sell_deleted_count soft_sell_review_count' },
-    verify_config: { guard: 'verification', holds: 'verified_role_id unverified_role_id gate_channel_id', live: 'wizard_snapshot wizard_at' },
+    verify_config: { guard: 'verification', lists: 'held_role_ids', holds: 'verified_role_id unverified_role_id gate_channel_id', live: 'wizard_snapshot wizard_at' },
 
     // roles
     reaction_role_panels: {},

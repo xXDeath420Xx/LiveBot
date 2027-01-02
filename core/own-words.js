@@ -62,6 +62,7 @@ export const FORMS = Object.freeze({
     confession_modal: 'anonymous', forum_suggestion_submit: true, 'lfgpm:': true, poll_write_in_submit_: true, embed_create_: true, embed_edit_: true,
     'announce_modal:': true, staff_intro_submit: true, panel_create_modal: true, giveaway_create_modal: true, 'sblineup:note': true, 'cah_blank:': true,
     'build_add_channel_modal:': true, build_add_role_modal: true, build_rename_modal: true, 'bulkroles:': true, journal_log_modal_: true,
+    'cfr:warn:': true,   // the content warning a reviewer puts over a confession: members read it
 });
 
 const KINDS = {

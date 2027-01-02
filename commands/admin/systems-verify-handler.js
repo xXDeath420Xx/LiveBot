@@ -175,11 +175,12 @@ async function status(interaction) {
             { name: 'Channel', value: cfg.channelId ? `<#${cfg.channelId}>` : 'not set', inline: true },
             { name: 'Verified role', value: cfg.verifiedRoleId ? `<@&${cfg.verifiedRoleId}>` : 'not set', inline: true },
             { name: 'Unverified role', value: cfg.unverifiedRoleId ? `<@&${cfg.unverifiedRoleId}>` : 'none', inline: true },
+            { name: 'Cannot verify', value: cfg.heldRoleIds?.length ? cfg.heldRoleIds.map(id => `<@&${id}>`).join(' ') : 'no roles' },
             {
                 name: 'Last 30 days',
                 value: [
                     `Verified **${s.verified}** · failed **${s.failed}** · timed out **${s.timedOut}** · wrong codes **${s.wrong}**`,
-                    `Kicked **${s.kicked}** · banned **${s.banned}** · timed out (Discord) **${s.timeouts}** · held **${s.held}**`,
+                    `Kicked **${s.kicked}** · banned **${s.banned}** · timed out (Discord) **${s.timeouts}** · held **${s.held}** · stopped by a role **${s.roleHeld ?? 0}**`,
                     `Verification rate: **${pct(s.rate)}** · waiting now: **${s.pendingVerify}**`,
                 ].join('\n'),
             },

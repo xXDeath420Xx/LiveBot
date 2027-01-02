@@ -22,6 +22,11 @@
  * Every outcome is a join_gate_events row (verify_*), which is where the stats, the 30-day
  * verification rate and the recent-attempts list come from.
  *
+ * Roles that cannot verify (verify_config.held_role_ids, migration 797): a member with one of them is told that a
+ * moderator is holding their verification. Nothing is granted, no try is counted, the fail action never runs, and the
+ * time limit and the N-days rule leave them alone. grantVerified refuses them itself, so whatever calls it is covered.
+ * Somebody who is verified already and is given such a role keeps everything: taking roles away is for staff to do.
+ *
  * The setup wizard (dashboard Verification page, `/systems verification setup`) creates the channel and
  * roles that are missing, can lock every public channel behind verification and records each
  * overwrite it changed in verify_config.wizard_snapshot, so undo puts back exactly the bit it changed.
@@ -43,7 +48,7 @@ import {
     normaliseConfig, windowApplies, generateCode, answerMatches, newChallenge, challengeExpired, pressKey,
     refreshChallenge, canRefresh, entryDisplay, judgeAttempt, windowDeadline, secondsUntil, buildCaptchaSvg,
     buildLockPlan, undoEdit, snapshotRecord, mergeSnapshot, summariseStats, normaliseWizardOptions,
-    CODE_LENGTH, VERIFY_EVENT_LABEL,
+    CODE_LENGTH, VERIFY_EVENT_LABEL, heldRoleOf,
 } from './verification-logic.js';
 import { whyCannot, whyFailed, reportManualAction } from './manual-action.js';
 import { LOG_EVENT_FILTER } from './verification-log-logic.js';
@@ -61,6 +66,10 @@ const configCache = new Map();          // guildId -> { at, cfg }
 const sessions = new Map();             // "guildId:userId" -> challenge (+ attemptsUsed, maxAttempts, deadline)
 const wizardJobs = jobBoard('verify-wizard');   // progress of the running / last setup or undo, per server
 const EPHEMERAL = { flags: 64 };
+/** What a member with a role that cannot verify is told, in private. */
+export const HELD_REPLY = 'A moderator is holding your verification for now. Ask the server\'s staff if you think that is a mistake.';
+const heldNoted = new Map();            // "guildId:userId" -> when their last "held" row was written
+const HELD_NOTE_MS = 10 * 60_000;       // one row per member per ten minutes, however often they press
 const PANEL_BUTTON_IDS = ['verify_accept', 'verify_member'];
 const NEW = { gate: 'new-channel', verified: 'new-verified-role', unverified: 'new-unverified-role' };
 const skey = (guildId, userId) => `${guildId}:${userId}`;
@@ -88,28 +97,38 @@ function invalidateVerifyConfigInProcess(guildId) { configCache.delete(guildId);
 
 const COLUMNS = ['enabled', 'verified_role_id', 'unverified_role_id', 'gate_channel_id', 'gate_message_id', 'mode',
     'captcha_attempts', 'captcha_window_minutes', 'fail_action', 'fail_timeout_minutes', 'fail_dm',
-    'panel_title', 'panel_text', 'unverified_kick_days'];
+    'panel_title', 'panel_text', 'unverified_kick_days', 'held_role_ids'];
 
 /**
  * Write verify_config columns (validated already — see validateSettings). The first save needs a
  * verified role: it is the one column the table cannot do without.
  */
 export async function saveVerifyConfig(guildId, patch) {
-    const set = COLUMNS.filter(c => patch[c] !== undefined);
+    let set = COLUMNS.filter(c => patch[c] !== undefined);
     if (!set.length) return getVerifyConfig(guildId);
     invalidateVerifyConfig(guildId);
     const before = await getVerifyConfig(guildId);
     if (!before && !patch.verified_role_id) throw new VerificationError('Pick the verified role first (or run the setup wizard).');
-    // UPDATE when the row exists: in strict mode an INSERT ... ON DUPLICATE KEY without
-    // verified_role_id (NOT NULL, no default) is refused even though it would only update.
-    const [res] = await pool.execute(
-        `UPDATE verify_config SET ${set.map(c => `${c} = ?`).join(', ')} WHERE guild_id = ?`,
-        [...set.map(c => patch[c]), guildId]);
-    if (!res.affectedRows && !before) {
-        await pool.execute(
-            `INSERT INTO verify_config (guild_id, ${set.join(', ')}) VALUES (?, ${set.map(() => '?').join(', ')})
-             ON DUPLICATE KEY UPDATE ${set.map(c => `${c} = VALUES(${c})`).join(', ')}`,
-            [guildId, ...set.map(c => patch[c])]);
+    const write = async () => {
+        // UPDATE when the row exists: in strict mode an INSERT ... ON DUPLICATE KEY without
+        // verified_role_id (NOT NULL, no default) is refused even though it would only update.
+        const [res] = await pool.execute(
+            `UPDATE verify_config SET ${set.map(c => `${c} = ?`).join(', ')} WHERE guild_id = ?`,
+            [...set.map(c => patch[c]), guildId]);
+        if (!res.affectedRows && !before) {
+            await pool.execute(
+                `INSERT INTO verify_config (guild_id, ${set.join(', ')}) VALUES (?, ${set.map(() => '?').join(', ')})
+                 ON DUPLICATE KEY UPDATE ${set.map(c => `${c} = VALUES(${c})`).join(', ')}`,
+                [guildId, ...set.map(c => patch[c])]);
+        }
+    };
+    try {
+        await write();
+    } catch (err) {
+        // A database from before migration 797 has no held_role_ids: everything else is saved, that list stays empty.
+        if (err?.code !== 'ER_BAD_FIELD_ERROR' || !set.includes('held_role_ids')) throw err;
+        set = set.filter(c => c !== 'held_role_ids');
+        if (set.length) await write();
     }
     invalidateVerifyConfig(guildId);
     const after = await getVerifyConfig(guildId);
@@ -285,9 +304,36 @@ export async function roleProblem(guild, cfg) {
     return null;
 }
 
-/** Give the Verified role, take the Unverified one, stop the clock, record it. */
+/** The role that keeps this member from verifying (verify_config.held_role_ids), or null. Bots never verify, so never a bot. */
+export function heldRoleFor(member, cfg) {
+    if (!cfg?.heldRoleIds?.length || member.user?.bot) return null;
+    const guild = member.guild;
+    return heldRoleOf([...member.roles.cache.keys()], cfg, { everyoneId: guild.id, exists: id => guild.roles.cache.has(id) });
+}
+
+/** Write down that a member with such a role tried to verify: a row of its own in the page's activity log. Never throws. */
+async function noteHeld(member, roleId, how) {
+    const k = skey(member.guild.id, member.id);
+    const now = Date.now();
+    if (now - (heldNoted.get(k) ?? -Infinity) < HELD_NOTE_MS) return;
+    if (heldNoted.size >= 5000) for (const [key, at] of heldNoted) if (now - at >= HELD_NOTE_MS) heldNoted.delete(key);
+    heldNoted.set(k, now);
+    const name = member.guild.roles.cache.get(roleId)?.name;
+    await recordEvent(member.guild.id, member.user, 'verify_role_held', `${how}; has ${name ? `@${name}` : 'a role'}, which cannot verify`);
+}
+
+/**
+ * Give the Verified role, take the Unverified one, stop the clock, record it. A member with a role that cannot verify
+ * is refused here, whoever calls: { ok: false, held: true } and the words for them, and nothing else happens.
+ */
 export async function grantVerified(member, cfg, { method = 'button', wrong = 0 } = {}) {
     const guild = member.guild;
+    const heldBy = heldRoleFor(member, cfg);
+    if (heldBy) {
+        sessions.delete(skey(guild.id, member.id));
+        await noteHeld(member, heldBy, method === 'captcha' ? 'answered the CAPTCHA' : 'pressed the button');
+        return { ok: false, held: true, message: HELD_REPLY };
+    }
     const role = guild.roles.cache.get(cfg.verifiedRoleId);
     try {
         await member.roles.add(role, method === 'captcha' ? 'Verification: CAPTCHA passed' : 'Verification: user accepted the rules');
@@ -372,6 +418,13 @@ export async function handleVerifyButton(interaction) {
         if (!member) return interaction.reply({ content: 'Could not load your membership — try again in a moment.', ...EPHEMERAL });
         if (cfg.verifiedRoleId && member.roles.cache.has(cfg.verifiedRoleId)) {
             return interaction.reply({ content: '✅ You are already verified. Welcome!', ...EPHEMERAL });
+        }
+        // Before anything is started for them: no code, no clock, no try.
+        const heldBy = heldRoleFor(member, cfg);
+        if (heldBy) {
+            sessions.delete(skey(guild.id, member.id));
+            await interaction.reply({ content: HELD_REPLY, ...EPHEMERAL });
+            return noteHeld(member, heldBy, 'pressed Verify');
         }
         const problem = await roleProblem(guild, cfg);
         if (problem) {
@@ -476,6 +529,12 @@ async function submitAnswer(interaction, input) {
         if (!cfg?.enabled || cfg.mode !== 'captcha') return interaction.editReply(closedMessage('Verification has changed since you started — press the Verify button again.'));
         const member = await guild.members.fetch(interaction.user.id).catch(() => null);
         if (!member) return interaction.editReply(closedMessage('Could not load your membership — try again.'));
+        // The role may have been given while the code was on their screen: right or wrong, the answer does not count.
+        const heldBy = heldRoleFor(member, cfg);
+        if (heldBy) {
+            await interaction.editReply(closedMessage(HELD_REPLY));
+            return noteHeld(member, heldBy, 'answered the CAPTCHA');
+        }
         const row = await getDeadline(guild.id, member.id, 'verify');
         if (!row || row.status !== 'pending') {
             return interaction.editReply(closedMessage(row?.status === 'expired'
@@ -587,6 +646,12 @@ export async function resolveVerifyDeadline(guild, row) {
     if (!member) { await closeDeadline(guild.id, row.user_id, 'verify', 'left', 'not in the server at the deadline'); return false; }
     if (member.roles.cache.has(cfg.verifiedRoleId)) { await closeDeadline(guild.id, row.user_id, 'verify', 'passed', 'verified at the deadline'); return false; }
     if (member.user.bot || isElevated(member)) { await closeDeadline(guild.id, row.user_id, 'verify', 'exempt', 'staff or bot'); return false; }
+    // They were told to wait, so running out of time is not theirs to answer for. A press after the role is gone starts a new clock.
+    if (heldRoleFor(member, cfg)) {
+        sessions.delete(skey(guild.id, member.id));
+        await closeDeadline(guild.id, row.user_id, 'verify', 'exempt', 'has a role that cannot verify');
+        return false;
+    }
     sessions.delete(skey(guild.id, member.id));
     await closeDeadline(guild.id, member.id, 'verify', 'expired', `no verification within ${formatMinutes(cfg.windowMinutes)}`);
     await recordEvent(guild.id, member.user, 'verify_expired', `${formatMinutes(cfg.windowMinutes)} limit`);
@@ -618,8 +683,11 @@ async function reapUnverified(guild, cfg) {
     // so after a full fetch the cache holds only a slice of a bigger server.
     const all = await guild.members.fetch();
     const cutoff = Date.now() - cfg.unverifiedKickDays * 86_400_000;
-    const victims = all.filter(m => !m.user.bot && m.roles.cache.has(cfg.unverifiedRoleId)
+    const overdue = all.filter(m => !m.user.bot && m.roles.cache.has(cfg.unverifiedRoleId)
         && m.joinedTimestamp && m.joinedTimestamp < cutoff);
+    // Whoever has a role that cannot verify was told to wait: not verifying is not a reason to remove them.
+    const victims = overdue.filter(m => !heldRoleFor(m, cfg));
+    const waiting = overdue.size - victims.size;
     if (!victims.size) return;
     let kicked = 0, failed = 0, held = 0;
     for (const m of victims.values()) {
@@ -643,13 +711,14 @@ async function reapUnverified(guild, cfg) {
             if (cause) await reportManualAction(guild, { action: 'kick', member: m, source: 'Unverified cleanup', problem: cause, count: victims.size });
         }
     }
-    logger.info(`[UnverifiedReaper] ${guild.id}: kicked=${kicked}, held=${held}, failed=${failed}`);
+    logger.info(`[UnverifiedReaper] ${guild.id}: kicked=${kicked}, held=${held}, failed=${failed}, cannotVerify=${waiting}`);
     void logFeatureEvent(() => (guild), 'join-gate.unverifiedKicked', () => ({
         title: '🧹 Unverified Members Removed',
         description: `Members who still had the Unverified role ${cfg.unverifiedKickDays}+ days after joining.`,
         fields: [
             ['Removed', String(kicked)],
             ['Held (exempt or paused)', held ? String(held) : null],
+            ['Left alone (a role that cannot verify)', waiting ? String(waiting) : null],
             ['Could not remove', failed ? String(failed) : null],
             ['Unverified role', `<@&${cfg.unverifiedRoleId}>`],
             ['Limit', `${cfg.unverifiedKickDays} days`],
@@ -841,7 +910,13 @@ async function runWizard(guild, opts, actor, job) {
         const { members } = await everyone(guild, { freshMs: 10 * 60_000 });
         // Bots too: once @everyone loses View, a bot (this one included) without the role or Administrator
         // would stop seeing the locked channels.
-        const targets = [...members.values()].filter(m => !m.roles.cache.has(verified.id));
+        const without = [...members.values()].filter(m => !m.roles.cache.has(verified.id));
+        // Not to a member with a role that cannot verify: the setup would verify the very people staff are holding.
+        const holdCfg = await getVerifyConfig(guild.id);
+        const targets = without.filter(m => !heldRoleFor(m, holdCfg));
+        if (targets.length < without.length) {
+            job.warnings.push(`${without.length - targets.length} member(s) with a role that cannot verify were not given the Verified role.`);
+        }
         job.done = 0; job.total = targets.length;
         let granted = 0;
         for (const m of targets) {
@@ -971,14 +1046,16 @@ async function runUndo(guild, cfg, rec, deleteCreated, actor, job) {
 export function describeConfig(cfg) {
     if (!cfg?.enabled) return 'Off';
     if (!cfg.messageId) return 'Not posted yet';   // on, but there is nothing for a new member to press
-    if (cfg.mode !== 'captcha') return 'I agree button';
+    const n = cfg.heldRoleIds?.length || 0;
+    const held = n ? ` · ${n} ${n === 1 ? 'role' : 'roles'} cannot verify` : '';
+    if (cfg.mode !== 'captcha') return `I agree button${held}`;
     const action = cfg.failAction === 'none' ? 'log only' : cfg.failAction;
-    return `CAPTCHA · ${cfg.attempts} tries · ${cfg.windowMinutes ? formatMinutes(cfg.windowMinutes) : 'no time limit'} · fails: ${action}`;
+    return `CAPTCHA · ${cfg.attempts} tries · ${cfg.windowMinutes ? formatMinutes(cfg.windowMinutes) : 'no time limit'} · fails: ${action}${held}`;
 }
 
 export default {
     getVerifyConfig, invalidateVerifyConfig, saveVerifyConfig, recordEvent, verificationStats, recentAttempts,
-    onMemberJoin, onMemberUpdate, buildPanel, postPanel, roleProblem, grantVerified, renderCaptcha,
+    onMemberJoin, onMemberUpdate, buildPanel, postPanel, roleProblem, grantVerified, heldRoleFor, HELD_REPLY, renderCaptcha,
     handleVerifyButton, handleKeypad, handleAnswerModal, punish, resolveVerifyDeadline, sweepUnverifiedDays,
     verifyQueue, wizardPreview, wizardApply, wizardUndo, wizardProgress, describeConfig, VerificationError,
 };

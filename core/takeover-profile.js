@@ -74,19 +74,44 @@ async function readable(guild) {
     c.isTextBased?.() && c.viewable && c.permissionsFor(guild.members.me)?.has('ReadMessageHistory'));
 }
 
-/** Full history of one channel, capped. Sampling under-counts, and an under-count here is a wrong profile. */
-async function history(channel, cap = 2000) {
-  const out = [];
+/** The most messages read from one channel. A channel with more is read for its newest ones only, and that is said. */
+export const HISTORY_CAP = 2000;
+
+/**
+ * The history of one channel, newest first, up to the cap: { messages, capped, failed }. `capped` when the
+ * channel holds more than was read, `failed` when Discord refused a page. Both used to be silent, so "no role
+ * panels found" was said of a server whose panel sat under 2,000 newer messages, or in a channel that gave an error.
+ */
+export async function history(channel, cap = HISTORY_CAP) {
+  const messages = [];
   let before;
-  while (out.length < cap) {
-    const batch = await channel.messages.fetch({ limit: 100, ...(before && { before }) }).catch(() => null);
+  let capped = false;
+  let failed = false;
+  for (;;) {
+    let batch;
+    try { batch = await channel.messages.fetch({ limit: 100, ...(before && { before }) }); }
+    catch { failed = true; break; } // silent: counted in `failed`, and said next to what was found
     if (!batch?.size) break;
-    out.push(...batch.values());
+    messages.push(...batch.values());
     if (batch.size < 100) break;
+    if (messages.length >= cap) { capped = true; break; }
     before = batch.last().id;
   }
-  return out;
+  return { messages, capped, failed };
 }
+
+/** What the reading could not cover, as a sentence for a field that found nothing, or ''. */
+export function coverageNote(stats) {
+  const parts = [];
+  if (stats?.channelsCapped) parts.push(`${stats.channelsCapped} channel(s) hold more than the newest ${HISTORY_CAP.toLocaleString('en-US')} messages, and only those were read`);
+  if (stats?.channelsFailed) parts.push(`${stats.channelsFailed} channel(s) could not be read`);
+  if (stats?.channelsSkipped > 0) parts.push(`${stats.channelsSkipped} channel(s) are hidden from the bot`);
+  return parts.length ? ` Not everything was read: ${parts.join('; ')}. Threads and forum posts that Discord has archived are not read either.` : '';
+}
+
+/** Twitch addresses that are pages of the site, not a channel. */
+const TWITCH_PAGES = new Set(['videos', 'directory', 'settings', 'subscriptions', 'popout', 'moderator', 'downloads', 'turbo', 'prime',
+  'jobs', 'store', 'search', 'login', 'signup', 'friends', 'inventory', 'drops', 'wallet', 'privacy', 'team', 'collections', 'embed']);
 
 /** Everything a message actually says — content, embeds, AND Components V2 (which the other two miss). */
 function textOf(msg) {
@@ -123,6 +148,7 @@ function deriveStreamers(messages) {
       const hit = text.match(re);
       if (!hit) continue;
       const username = hit[1].toLowerCase();
+      if (platform === 'twitch' && TWITCH_PAGES.has(username)) continue; // twitch.tv/videos/123 is not a streamer called "videos"
       const key = `${platform}/${username}`;
       const prev = found.get(key);
       found.set(key, {
@@ -583,6 +609,7 @@ function describeMatch(label, { role, how }) {
  * more common among reactors than in the server at large, not merely common.
  */
 async function roleFromReactors(reaction, guild, members, { minReactors = 4, minShare = 0.7, minLift = 3 } = {}) {
+  // silent: no reactors read means no guess at the role; the panel entry is then marked as not found.
   const users = await reaction.users.fetch({ limit: 100 }).catch(() => null);
   if (!users?.size) return null;
 
@@ -635,22 +662,34 @@ export async function derivePanels(messages, guild, members) {
   const panels = [];
   const channels = new Map();
   let pollsSkipped = 0;
+  let menusSkipped = 0;
 
   for (const m of messages) {
     if (!isBot(m, 'panel')) continue;
 
     const reactions = [...(m.reactions?.cache?.values() ?? [])];
     const buttons = collectButtons(m);
-    if (!reactions.length && !buttons.length) continue;   // not a panel
+    if (!reactions.length && !buttons.length) {
+      // A panel that is a dropdown. Which role each entry gives is kept by the old bot, not in the message, so
+      // it cannot be rebuilt from here. It is counted and said, where it used to be "not a panel" without a word.
+      if (hasSelectMenu(m)) menusSkipped++;
+      continue;
+    }
 
-    const title = m.embeds[0]?.title?.trim() || m.content?.split(/\r?\n/)[0]?.trim();
-    if (!title) continue;
-
-    // Everything the panel says about itself: the embed body, its fields, and the plain content.
+    // Everything the panel says about itself: the embed body, its fields, the plain content, and the text of a
+    // message built from the newer components, which has neither content nor embeds.
+    const shown = walkComponents(m.components ?? []).text;
     const body = [
       m.content,
       ...(m.embeds ?? []).flatMap(e => [e.description, ...(e.fields ?? []).map(f => `${f.name} ${f.value}`)]),
+      ...shown,
     ].filter(Boolean).join('\n');
+
+    // A panel with no title of its own is still a panel: named by its first line, or by where it is.
+    const firstLine = (t) => String(t ?? '').split(/\r?\n/).map(l => l.replace(/^[#*_>\s]+|[*_\s]+$/g, '')).find(Boolean);
+    const title = m.embeds?.[0]?.title?.trim() || firstLine(m.content) || firstLine(m.embeds?.[0]?.author?.name)
+      || firstLine(m.embeds?.[0]?.description) || firstLine(shown[0])
+      || `Roles in #${guild.channels?.cache?.get(m.channelId)?.name ?? 'a channel'}`;
     if (isPollText(m, title, body)) { pollsSkipped++; continue; }
 
     const labels = parseEmojiLabels(body);
@@ -728,6 +767,7 @@ export async function derivePanels(messages, guild, members) {
 
       // 4. Who actually pressed it, and what are they wearing?
       if (!roleId && !gone) {
+        // silent: the guess is one way of four to find the role; without it the entry is marked as not found.
         const crowd = await roleFromReactors(r, guild, members).catch(() => null);
         if (crowd) {
           guessed = true;
@@ -800,14 +840,14 @@ export async function derivePanels(messages, guild, members) {
   const top = [...channels.entries()].sort((a, b) => b[1] - a[1])[0];
 
   return {
-    panels: panelsField(panels, pollsSkipped),
+    panels: panelsField(panels, pollsSkipped, menusSkipped),
     selfAssignChannel: field(top?.[0] ?? null, top ? 'certain' : 'none',
       top ? `${top[1]} panel(s) live here` : 'no panel channel found'),
   };
 }
 
 /** The panels with how sure we are of them. Made again after staff chose a role, so the numbers are never the old ones. */
-export function panelsField(panels, pollsSkipped = 0) {
+export function panelsField(panels, pollsSkipped = 0, menusSkipped = 0) {
   const all = panels.flatMap(p => p.options);
   const by = (c) => all.filter(o => o.roleConfidence === c).length;
 
@@ -818,6 +858,11 @@ export function panelsField(panels, pollsSkipped = 0) {
       : by('likely') ? 'likely'
         : 'certain';
   const polls = pollsSkipped ? `${pollsSkipped} poll(s) left out, a poll grants no role` : '';
+  // Said whether or not other panels were found: a dropdown is a panel the members use, and it will stop working.
+  const menus = menusSkipped
+    ? ` ${menusSkipped} dropdown panel(s) were found and cannot be read: a dropdown does not say which role each entry gives. `
+      + 'Make them again on the "Reaction roles" page before the old bot is removed.'
+    : '';
 
   return {
     ...field(panels, overall,
@@ -830,9 +875,10 @@ export function panelsField(panels, pollsSkipped = 0) {
           + (by('unknown')
             ? 'The unresolved ones are dropped before posting, because a button with no role does nothing. Choose their roles here first.'
             : 'Check the ones marked likely or guess before approving.')
-          + (polls ? ` ${polls}.` : '')
-        : `no role panels found${polls ? ` (${polls})` : ''}`),
+          + (polls ? ` ${polls}.` : '') + menus
+        : `no role panels that can be rebuilt were found${polls ? ` (${polls})` : ''}.${menus}`),
     pollsSkipped,
+    menusSkipped,
   };
 }
 
@@ -880,6 +926,7 @@ export async function choosePanelRole(guildId, { messageId, index, emoji, role, 
     await conn.commit();
     return { option, profile: { ...data, status: 'proposed' } };
   } catch (err) {
+    // silent: the error that led here is thrown just below.
     await conn.rollback().catch(() => {});
     throw err;
   } finally { conn.release(); }
@@ -891,6 +938,18 @@ export async function choosePanelRole(guildId, { messageId, index, emoji, role, 
  * Link buttons are excluded: they open a URL and grant nothing, so treating one as an unresolved
  * role option would report a panel as broken when it is working exactly as intended.
  */
+/** Does the message carry a dropdown (a list of texts, or of roles)? Looked for at any depth, like the buttons. */
+function hasSelectMenu(msg, depth = 0) {
+  if (depth > 6) return false;
+  for (const row of msg?.components ?? []) {
+    const d = row?.data ?? row;
+    if (d?.type === 3 || d?.type === 6) return true;
+    const kids = row?.components ?? row?.data?.components ?? [];
+    if (kids.length && hasSelectMenu({ components: kids }, depth + 1)) return true;
+  }
+  return false;
+}
+
 function collectButtons(msg, out = [], depth = 0) {
   if (depth > 6) return out;
   for (const row of msg?.components ?? []) {
@@ -1072,9 +1131,14 @@ export async function deriveProfile(guild, { onProgress } = {}) {
   if (!complete) throw new Error('Discord did not send the full member list. Try again in a few minutes.');
 
   const messages = [];
+  let channelsCapped = 0;
+  let channelsFailed = 0;
   for (const [i, ch] of channels.entries()) {
     onProgress?.({ done: i, total: channels.length, channel: ch.name });
-    messages.push(...await history(ch));
+    const read = await history(ch);
+    messages.push(...read.messages);
+    if (read.capped) channelsCapped++;
+    if (read.failed) channelsFailed++;
   }
   logger.info(`[TakeoverProfile] read ${messages.length} messages across ${channels.length} channels in ${guild.name}`);
 
@@ -1082,7 +1146,15 @@ export async function deriveProfile(guild, { onProgress } = {}) {
 
   const before = await getProfile(guild.id);
   keepChoices(panels.value, before?.panels?.value, id => guild.roles.cache.has(id));
-  const checked = panelsField(panels.value, panels.pollsSkipped);
+  const checked = panelsField(panels.value, panels.pollsSkipped, panels.menusSkipped);
+  const stats = {
+    messagesRead: messages.length,
+    channelsRead: channels.length,
+    channelsCapped,
+    channelsFailed,
+    channelsSkipped: guild.channels.cache.filter(c => c.isTextBased?.()).size - channels.length,
+    tookMs: Date.now() - started,
+  };
 
   const profile = {
     guildId: guild.id,
@@ -1094,13 +1166,16 @@ export async function deriveProfile(guild, { onProgress } = {}) {
     birthdayRole: deriveBirthdayRole(guild),
     platformEmoji: deriveMissingEmoji(panels.value, guild),
     roleHygiene: deriveRoleHygiene(guild, members),
-    stats: {
-      messagesRead: messages.length,
-      channelsRead: channels.length,
-      channelsSkipped: guild.channels.cache.filter(c => c.isTextBased?.()).size - channels.length,
-      tookMs: Date.now() - started,
-    },
+    stats,
   };
+  // "Nothing found" is only as good as what was read. Where the reading had gaps, the fields that found nothing say so.
+  const gaps = coverageNote(stats);
+  if (gaps) {
+    for (const key of ['streamers', 'panels', 'selfAssignChannel', 'customCommands']) {
+      const f = profile[key];
+      if (f?.confidence === 'none' && !String(f.evidence ?? '').includes('Not everything was read')) f.evidence = `${f.evidence ?? ''}${gaps}`.trim();
+    }
+  }
 
   await pool.execute(
     `INSERT INTO takeover_profiles (guild_id, data, status) VALUES (?, ?, 'proposed')
@@ -1111,14 +1186,41 @@ export async function deriveProfile(guild, { onProgress } = {}) {
   return profile;
 }
 
-/** The stored profile, whatever its state. Null if we have never studied this guild. */
+/**
+ * The stored profile, whatever its state. Null if we have never studied this guild.
+ *
+ * The row also holds the questions of the form, and the form makes the row when it is first opened, with
+ * nothing in `data`. That is a row, not a profile: nobody has read the server. It was shown as "Proposed.
+ * Read ? messages across ? channels" over an empty list.
+ *
+ * `stale` says that a scan of the server finished after the profile was read.
+ */
 export async function getProfile(guildId) {
   const [[row]] = await pool.execute(
-    'SELECT data, status, derived_at, approved_by, approved_at FROM takeover_profiles WHERE guild_id = ?',
+    `SELECT data, status, derived_at, approved_by, approved_at,
+            (SELECT MAX(s.finished_at) FROM guild_scans s WHERE s.guild_id = t.guild_id AND s.status = 'complete') > t.derived_at AS stale
+       FROM takeover_profiles t WHERE t.guild_id = ?`,
     [guildId]);
   if (!row) return null;
   const data = typeof row.data === 'string' ? JSON.parse(row.data) : row.data;
-  return { ...data, status: row.status, derivedAt: row.derived_at, approvedBy: row.approved_by };
+  if (!data || typeof data !== 'object' || !Object.keys(data).length) return null;
+  return { ...data, status: row.status, derivedAt: row.derived_at, approvedBy: row.approved_by, stale: Number(row.stale) === 1 };
+}
+
+/**
+ * After a scan has finished: read the profile again when the one on record is older than the scan.
+ *
+ * Only a profile that is waiting for approval. One that was approved is what the plan writes from, and reading
+ * it again takes the approval away: that stays a person's click, and the page says that a newer scan exists.
+ * A server nobody has read a profile for is left alone as well. Returns what it did, for the log.
+ */
+export async function refreshAfterScan(guild) {
+  const current = await getProfile(guild.id);
+  if (!current) return 'no profile';
+  if (!current.stale) return 'up to date';
+  if (current.status === 'approved') return 'approved: left for a person';
+  await deriveProfile(guild);
+  return 'read again';
 }
 
 /**
@@ -1132,7 +1234,7 @@ export async function approveProfile(guildId, userId, edits = null) {
   if (!current) throw new Error('there is no profile for this server yet — derive one first');
 
   const merged = edits ? { ...current, ...edits } : current;
-  delete merged.status; delete merged.derivedAt; delete merged.approvedBy;
+  delete merged.status; delete merged.derivedAt; delete merged.approvedBy; delete merged.stale;
 
   await pool.execute(
     `UPDATE takeover_profiles SET data = ?, status = 'approved', approved_by = ?, approved_at = CURRENT_TIMESTAMP
@@ -1195,4 +1297,4 @@ export function needsReview(profile) {
   return out;
 }
 
-export default { deriveProfile, getProfile, approveProfile, choosePanelRole, needsReview, rolePanels };
+export default { deriveProfile, getProfile, approveProfile, choosePanelRole, needsReview, rolePanels, refreshAfterScan };

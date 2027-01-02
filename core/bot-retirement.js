@@ -13,10 +13,10 @@
 import { PermissionFlagsBits } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
-import { plan, resolveBotMeta, featuresOf, setUpHere } from './takeover-manager.js';
+import { plan, resolveBotMeta, featuresOf, setUpHere, whereToSetUp } from './takeover-manager.js';
 import { getTemplates, unattributedCount } from './guild-analyzer.js';
 import { classifyTemplate, asList } from './takeover-classifier.js';
-import { ALL_FEATURE_KEYS } from './takeover-bots.js';
+import { ALL_FEATURE_KEYS, FEATURES } from './takeover-bots.js';
 import { backupBeforeTakeover } from '../utils/backup-utils.js';
 import { isHiddenChannel } from './hidden-channels.js';
 
@@ -144,6 +144,9 @@ const PARITY_STEPS = {
 };
 
 /** Does the retirement gate have a machine check for this feature, or does it need a human? */
+/** The plan steps the removal check takes as proof for a feature, or none. */
+export const parityStepsFor = (feature) => PARITY_STEPS[feature] ?? [];
+
 export function isAutoVerifiable(feature) {
     return Array.isArray(PARITY_STEPS[feature]) && PARITY_STEPS[feature].length > 0;
 }
@@ -151,18 +154,143 @@ export function isAutoVerifiable(feature) {
 const gate = (id, label, pass, detail) => ({ id, label, pass, detail });
 
 /**
+ * The scan a removal may be judged on: the server's newest one, and only when it ran to its end. The
+ * bot's card, the preview of the full run and the run itself all ask here, so they cannot disagree about it.
+ * A scan that is still running, was cancelled or failed has read only part of the history: "every message
+ * is accounted for" would be said about the part it happened to reach.
+ */
+export const usableScanId = (scan) => (scan?.status === 'complete' ? scan.id : null);
+
+/**
+ * The typed server name, compared the same way wherever it is asked for. A real barrier, and a forgiving one:
+ * plenty of server names carry a curly apostrophe, and a phone types the other kind.
+ */
+const typedName = (v) => String(v ?? '').replace(/[\u2018\u2019\u201B]/g, "'").replace(/[\u201C\u201D]/g, '"').trim();
+export const sameName = (typed, name) => typedName(name) !== '' && typedName(typed) === typedName(name);
+
+/** Discord's own "there is no such member here" answers. Anything else is a failed question, not an answer. */
+const GONE_CODES = new Set([10007, 10013]);
+
+/**
+ * Is this bot a member right now: { member, gone, unknown }. `unknown` is a sentence for the page when
+ * Discord could not be asked. A failed request used to read as "already gone".
+ */
+export async function memberNow(guild, botId) {
+    // A webhook has no id of its own in a scan: it is kept as "wh:" and its name, and is never a member.
+    if (!/^\d+$/.test(String(botId))) return { member: null, gone: true, unknown: null, webhook: true };
+    try {
+        const member = await guild.members.fetch(botId);
+        return { member: member ?? null, gone: !member, unknown: null };
+    } catch (err) {
+        if (GONE_CODES.has(err?.code)) return { member: null, gone: true, unknown: null };
+        return { member: null, gone: false, unknown: `could not ask Discord whether it is still here (${String(err?.message ?? err).slice(0, 80)}). Open this bot again in a minute.` };
+    }
+}
+
+/** The phrase that waives the 24 hours, typed by a person. One phrase, asked for wherever the wait can be waived. */
+export const SOAK_PHRASE = 'SKIP SOAK';
+export const soakWaiverTyped = (v) => String(v ?? '').trim() === SOAK_PHRASE;
+
+const timeOf = (v) => { const t = v ? new Date(v).getTime() : NaN; return Number.isFinite(t) ? t : null; };
+
+/**
+ * What is on record for one bot and still counts: { parityAck, extractionAck, since }.
+ *
+ * A bot that left and is back is a new guest: what was confirmed for the one that left was about its set-up
+ * then, and the hours it had run are not this one's. "Left" is read three ways, and the newest wins: we
+ * removed it (`retired_at`), we saw it gone (`left_at` in the snapshot, written by noteGone), or it joined
+ * after the record was made (`joinedAt`: a bot kicked by hand and invited again, which nobody saw leave).
+ *
+ * @param row       the bot's row of guild_retire_state ({ snapshot, retired_at }), or nothing
+ * @param joinedAt  when the member that is here now joined, in ms, or null when it is not known
+ */
+export function ackState(row, joinedAt = null) {
+    const snap = readSnapshot(row?.snapshot) ?? {};
+    const since = Math.max(timeOf(row?.retired_at) ?? 0, timeOf(snap.left_at) ?? 0, Number(joinedAt) || 0) || null;
+    const live = (ack) => (ack && !(since && !((timeOf(ack.at) ?? 0) > since)) ? ack : null);
+    return { parityAck: live(snap.parity_ack), extractionAck: live(snap.extraction_ack), since };
+}
+
+/** One bot's row of guild_retire_state, read once. */
+async function retireState(guildId, botId, joinedAt = null) {
+    const [[row]] = await pool.execute(
+        'SELECT snapshot, retired_at FROM guild_retire_state WHERE guild_id = ? AND bot_id = ?', [guildId, botId]);
+    return ackState(row, joinedAt);
+}
+
+/**
+ * Discord says this bot is not a member any more. The hours its replacement had run stop counting, and the time
+ * is kept so that what was confirmed before it does not count for a bot that comes back. Only a row that
+ * exists is touched: with nothing on record there is nothing to forget. Call it on Discord's own "unknown
+ * member", never on a failed request.
+ */
+export async function noteGone(guildId, botId) {
+    const left = JSON.stringify({ left_at: new Date().toISOString() });
+    try {
+        await pool.execute(
+            `UPDATE guild_retire_state
+                SET parity_ready_at = NULL, snapshot = JSON_MERGE_PATCH(COALESCE(snapshot, JSON_OBJECT()), ?)
+              WHERE guild_id = ? AND bot_id = ?`, [left, guildId, botId]);
+    } catch (err) {
+        logger.warn(`[Retire] could not record that ${botId} left ${guildId}: ${err.message}`);
+    }
+}
+
+/** Is this one of the bots we run for a server (a row of custom_bots)? Never a bot to remove, whatever it is called. */
+async function isOurBot(botId) {
+    const [rows] = await pool.execute('SELECT bot_id FROM custom_bots WHERE bot_id = ? LIMIT 1', [botId]);
+    return rows.some(r => String(r.bot_id) === String(botId));
+}
+
+/**
+ * Is this bot something to remove at all: { state, note, meta, member, presenceUnknown, webhook, scannedName }.
+ *
+ * `state` is 'candidate', or why not: 'kept' (our own bots, Discord's own notices, a bot nothing of ours
+ * replaces), 'webhook' (the name a webhook posts under) or 'gone' (it has left, by Discord's word: a failed
+ * request is `presenceUnknown` and stays a candidate). One rule, read by the card, the full run, the preview
+ * and the plan's count of unexplained messages, so they cannot name different bots.
+ */
+export async function standingOf(guild, botId, scanId, knownName = null) {
+    const { member, unknown: presenceUnknown, webhook } = await memberNow(guild, botId);
+    // Resolve, do not index, and resolve by NAME too: many catalog entries carry no id. The name the
+    // scan saw comes first, because that is what the audit above the gates went by.
+    const selfId = guild.members.me?.id ?? null;
+    const scannedName = knownName ?? (scanId ? await nameInScan(scanId, botId) : null);
+    const meta = resolveBotMeta(botId, scannedName, selfId)
+        ?? resolveBotMeta(botId, member?.user?.username ?? null, selfId);
+    const is = (state, note = null) => ({ state, note, meta, member, presenceUnknown, webhook: !!webhook, scannedName });
+
+    if (meta?.coverage === 'self' || meta?.coverage === 'system') return is('kept', meta.why);
+    // Ours by id as well as by name: a server's own copy of this bot can be called anything. Read here, so the
+    // card, the full run and the removal of one bot all refuse it, and not only the page.
+    if (!webhook && await isOurBot(botId)) return is('kept', 'one of our own bots');
+    if (webhook) return is('webhook', 'This is the name a webhook posts under, not a member. There is nothing to remove here: a webhook is deleted in Discord, under Server Settings, Integrations.');
+    if (!member && !presenceUnknown) return is('gone', 'It has left the server. There is nothing to remove.');
+    if (meta && meta.coverage === 'none') return is('kept', `Kept: ${meta.why ?? 'nothing of ours does its job'}`);
+    return is('candidate');
+}
+
+/**
  * Evaluate every gate for one bot. Pure inspection — safe to call from a GET.
  * `pass: null` means "cannot determine", which is treated as a failure by `retire()`.
  */
 export async function evaluate(guild, botId, scanId, { soakHours = DEFAULT_SOAK_HOURS, overrideSoak = false } = {}) {
-    const member = await guild.members.fetch(botId).catch(() => null);
-    // Resolve, do not index, and resolve by NAME too: many catalog entries carry no id. The name the
-    // scan saw comes first, because that is what the audit above the gates went by.
-    const selfId = guild.members.me?.id ?? null;
-    const scannedName = scanId ? await nameInScan(scanId, botId) : null;
-    const meta = resolveBotMeta(botId, scannedName, selfId)
-        ?? resolveBotMeta(botId, member?.user?.username ?? null, selfId);
+    const { state: standing, note, meta, member, presenceUnknown, webhook, scannedName } = await standingOf(guild, botId, scanId);
     const gates = [];
+
+    // Not everything the scan lists is something to remove. Our own bots, Discord's own notices, a webhook's
+    // name, a bot we keep because nothing of ours does its job, and a bot that has already left get no checks at
+    // all: one state with its reason, the same on the card, in the plan and in the preview. They used to be
+    // drawn as five failed checks and a "Blocked" button.
+    if (standing !== 'candidate') {
+        // Gone by Discord's word. Its clock stops and the time is kept (see noteGone), so a bot that is invited
+        // again starts from nothing.
+        if (standing === 'gone') await noteGone(guild.id, botId);
+        return {
+            botId, name: meta?.name ?? member?.user?.username ?? scannedName ?? botId, state: standing, note,
+            feature: null, features: [], inUse: [], unverifiable: [], gates: [], ready: false, blockers: [], soakWaived: false,
+        };
+    }
 
     // Every job this bot does HERE.
     //
@@ -190,46 +318,90 @@ export async function evaluate(guild, botId, scanId, { soakHours = DEFAULT_SOAK_
                 : 'unrecognised bot — say above what its messages are for before removing anything'));
 
     // 2. Still here?
-    gates.push(gate('present', 'Bot is still in the server', !!member,
-        member ? member.user.tag : 'already gone'));
+    gates.push(gate('present', 'Bot is still in the server', member ? true : presenceUnknown ? null : false,
+        member ? member.user.tag
+            : presenceUnknown ?? (webhook ? 'this is a webhook name, not a member: nothing to remove here' : 'already gone')));
+
+    // What was confirmed for this bot by a person. Read where it can be read; a table that cannot be read
+    // confirms nothing, which is the safe way round for a removal.
+    // silent: unreadable state means "not confirmed", and the gate then asks for the confirmation.
+    const state = await retireState(guild.id, botId, member?.joinedTimestamp ?? null).catch(() => ({ parityAck: null, extractionAck: null, since: null }));
+    let unverifiableHere = [];
 
     // 3. Parity: re-read live config, do not trust that `apply()` ran.
     if (features.length) {
+        const quoted = (list) => list.map(f => `"${f}"`).join(', ');
+        const labels = (list) => list.map(f => `"${FEATURES[f]?.label ?? f}"`).join(', ');
+        const auto = features.filter(f => isAutoVerifiable(f));
+        const planned = auto.length ? await plan(guild) : { steps: [] };
+        const stepsOf = (f) => planned.steps.filter(s => PARITY_STEPS[f].includes(s.key));
+
+        // A job the plan has no step for. The plan leaves out what the scan never saw this bot do here, and this
+        // check used to ask for it all the same: "no parity step produced", with nothing a person could do about
+        // it. It is a question for a person now, like a job no machine can check.
+        const uncovered = auto.filter(f => !stepsOf(f).length);
         const unverifiable = features.filter(f => !isAutoVerifiable(f));
+        const byHand = [...unverifiable, ...uncovered];
+        unverifiableHere = byHand;
+
+        // The jobs the plan does have steps for are read from the plan, whatever a person confirmed: a
+        // confirmation for one job used to pass the whole check with "the rest verified", unread.
+        const covered = auto.filter(f => !uncovered.includes(f));
+        const steps = [...new Set(covered.flatMap(stepsOf))];
+        const undone = steps.filter(s => !s.done);
 
         // A feature we cannot machine-check is not a permanent refusal — it is a question for a
         // person. Welcome messages and auto-roles need somebody to choose a channel and a role; no
         // amount of waiting makes that checkable. So it becomes an acknowledgement, recorded against
         // this bot with who said it and when, exactly like the data-extraction one.
-        const ack = unverifiable.length ? await parityAck(guild.id, botId) : null;
+        const ack = byHand.length ? state.parityAck : null;
+        // A confirmation names what it was given for. A job found after it (a later scan, a later reading) was
+        // not part of it, so it is asked for by name. One that names nothing is from before the names were kept:
+        // it was given for the jobs no machine can check, which is all that could be confirmed then. It never
+        // covers a job the plan has no step for; that kind is newer than any such confirmation.
+        const covers = (f) => !!ack && (ack.features?.length ? ack.features.includes(f) : unverifiable.includes(f));
+        const since = ack ? byHand.filter(f => !covers(f)) : [];
+        const handOpen = byHand.length > 0 && (!ack || since.length > 0);
 
-        if (unverifiable.length && !ack) {
-            // What the plan already reads as set up here is said to be, so nobody is told to set up a thing
-            // that is running. A person still looks it over and confirms: which message, which role, which feed.
-            const quoted = (list) => list.map(f => `"${f}"`).join(', ');
-            const here = [];
-            for (const f of unverifiable) if (await setUpHere(f, guild).catch(() => null)) here.push(f);
-            const rest = unverifiable.filter(f => !here.includes(f));
-            gates.push(gate('parity', 'Feature parity verified', false,
-                `${quoted(unverifiable)} cannot be checked automatically — `
-                + (!here.length ? 'set them up yourself, then confirm you have.'
-                    : !rest.length ? 'our own settings show them set up here already; look them over, then confirm you have.'
-                        : `our own settings show ${quoted(here)} set up here already; set up ${quoted(rest)} yourself, then confirm you have.`)
-                + ' Everything else about this bot is verified.'));
-        } else if (unverifiable.length) {
-            gates.push(gate('parity', 'Feature parity verified', true,
-                `${unverifiable.map(f => `"${f}"`).join(', ')} confirmed by hand (${guild.members?.cache?.get(ack.by)?.displayName ?? 'staff'}); the rest verified`));
-        } else {
-            const wanted = features.flatMap(f => PARITY_STEPS[f]);
-            const planned = await plan(guild);
-            const steps = planned.steps.filter(s => wanted.includes(s.key));
-            const undone = steps.filter(s => !s.done);
-            gates.push(gate('parity', 'Feature parity verified',
-                steps.length > 0 && undone.length === 0,
-                steps.length === 0 ? 'no parity step produced — nothing proves we replaced it'
-                    : undone.length ? `not done: ${undone.map(s => s.label).join(', ')}`
-                        : `verified: ${steps.map(s => s.label).join(', ')}`));
+        const parts = [];
+        if (undone.length) parts.push(`not done: ${undone.map(s => s.label).join(', ')}. Under "Apply feature parity", press "Preview plan", then "Apply selected".`);
+        const noStep = (list) => `The plan has no step for ${labels(list)}: the scan did not see this bot do that here, so nothing can check it. `
+            + `If this server uses the bot for it: ${list.map(f => whereToSetUp(f)).filter(Boolean).join('; ')}. `
+            + 'Then confirm by hand on this bot\'s card. If the bot is not used for it, confirm the same way: there is nothing to replace.';
+        if (handOpen && ack) {
+            const later = since.filter(f => unverifiable.includes(f));
+            const stepless = since.filter(f => uncovered.includes(f));
+            if (later.length) parts.push(`${quoted(later)} cannot be checked automatically, and ${later.length === 1 ? 'it was' : 'they were'} found after `
+                + 'the last confirmation for this bot — set them up yourself, then confirm again.');
+            if (stepless.length) parts.push(`${noStep(stepless)} The confirmation on record was not given for ${stepless.length === 1 ? 'it' : 'them'}.`);
+        } else if (handOpen) {
+            if (unverifiable.length) {
+                // What the plan already reads as set up here is said to be, so nobody is told to set up a thing
+                // that is running. A person still looks it over and confirms: which message, which role, which feed.
+                const here = [];
+                // silent: "cannot tell" reads as "not set up here", and the person is asked to confirm either way.
+                for (const f of unverifiable) if (await setUpHere(f, guild).catch(() => null)) here.push(f);
+                const rest = unverifiable.filter(f => !here.includes(f));
+                parts.push(`${quoted(unverifiable)} cannot be checked automatically — `
+                    + (!here.length ? 'set them up yourself, then confirm you have.'
+                        : !rest.length ? 'our own settings show them set up here already; look them over, then confirm you have.'
+                            : `our own settings show ${quoted(here)} set up here already; set up ${quoted(rest)} yourself, then confirm you have.`));
+            }
+            if (uncovered.length) parts.push(noStep(uncovered));
+            if (!undone.length) parts.push('Everything else about this bot is verified.');
         }
+
+        const pass = !undone.length && !handOpen;
+        const who = ack ? guild.members?.cache?.get(ack.by)?.displayName ?? 'staff' : null;
+        const verified = steps.length ? `verified: ${steps.map(s => s.label).join(', ')}` : null;
+        gates.push({
+            ...gate('parity', 'Feature parity verified', pass,
+                !pass ? parts.join(' ')
+                    : byHand.length ? `${quoted(byHand)} confirmed by hand (${who}); ${verified ?? 'the rest verified'}`
+                        : verified),
+            // Waits for a person, on this bot's card. The preview of the full run reads this, not the wording.
+            byHand: handOpen,
+        });
     } else {
         gates.push(gate('parity', 'Feature parity verified', false, 'no feature to verify'));
     }
@@ -240,31 +412,42 @@ export async function evaluate(guild, botId, scanId, { soakHours = DEFAULT_SOAK_
         remaining === 0,
         scanId == null ? 'no completed scan — run one first'
             : remaining === 0 ? 'all templates attributed'
-                : `${remaining} message template(s) we cannot explain`));
+                : `${remaining} kind(s) of message it posts are not explained yet. On this bot's card press "Read its messages and classify them", then tick what is left`));
 
     // 5. Data extraction, where data would die.
     const holder = DATA_HOLDERS[botId];
     if (holder) {
-        const [[state]] = await pool.execute(
-            'SELECT snapshot FROM guild_retire_state WHERE guild_id = ? AND bot_id = ?', [guild.id, botId]);
-        const ack = readSnapshot(state?.snapshot)?.extraction_ack ?? null;
+        const ack = state.extractionAck;
         gates.push(gate('data', `Data extracted from ${holder.name}`, !!ack,
-            ack ? `confirmed by ${ack.by}` : `${holder.what} will be lost — ${holder.how}`));
+            ack ? `confirmed by ${guild.members?.cache?.get(ack.by)?.displayName ?? 'staff'}` : `${holder.what} will be lost — ${holder.how}`));
     }
 
     // 6. Role hierarchy and permissions — the condition you named.
     const me = guild.members.me;
     if (member && me) {
         const above = me.roles.highest.comparePositionTo(member.roles.highest) > 0;
+        const ours = me.roles.highest;
+        const theirs = member.roles.highest;
+        // Said with whose role is whose: the two are often one role ("Bots"), and the old line then read
+        // "Bots sits at or above Bots". Sharing a role is not enough: Discord wants ours strictly above.
         gates.push(gate('hierarchy', 'Our highest role is above theirs', above,
-            above ? `${me.roles.highest.name} > ${member.roles.highest.name}`
-                : `${member.roles.highest.name} sits at or above ${me.roles.highest.name} — move ours up`));
+            above ? `our bot's highest role "${ours.name}" is above this bot's highest role "${theirs.name}"`
+                : ours.id === theirs.id
+                    ? `both bots have "${ours.name}" as their highest role, and Discord only lets a bot remove one that is below it. `
+                      + `In Discord, under Server Settings, Roles, give our bot a role that sits above "${ours.name}".`
+                    : `this bot's highest role "${theirs.name}" is at or above our bot's highest role "${ours.name}". `
+                      + `In Discord, under Server Settings, Roles, drag "${ours.name}" above "${theirs.name}".`));
     } else {
-        gates.push(gate('hierarchy', 'Our highest role is above theirs', null, 'cannot compare'));
+        gates.push(gate('hierarchy', 'Our highest role is above theirs', null,
+            !me ? 'cannot compare: Discord has not told us our own roles yet. Open this bot again in a minute.'
+                : presenceUnknown ? 'cannot compare until Discord answers about this bot'
+                    : 'nothing to compare: the bot is not in the server'));
     }
-    gates.push(gate('permission', 'We may remove integrations',
-        !!me?.permissions.has(PermissionFlagsBits.ManageGuild) || !!me?.permissions.has(PermissionFlagsBits.KickMembers),
-        me ? '' : 'bot member not cached'));
+    const mayRemove = !!me?.permissions.has(PermissionFlagsBits.ManageGuild) || !!me?.permissions.has(PermissionFlagsBits.KickMembers);
+    gates.push(gate('permission', 'We may remove integrations', mayRemove,
+        !me ? 'cannot tell: Discord has not told us our own roles yet. Open this bot again in a minute.'
+            : mayRemove ? ''
+                : 'our role has neither "Manage Server" nor "Kick Members". Give it one of them in Discord, under Server Settings, Roles.'));
 
     // 7. Soak: parity must have held for a while before we burn the bridge.
     //
@@ -274,7 +457,7 @@ export async function evaluate(guild, botId, scanId, { soakHours = DEFAULT_SOAK_
     // are about whether we ACTUALLY replaced the bot, and no override touches them — a waiver removes
     // the wait, never the proof. The clock is still stamped/read normally underneath, so the gate
     // stays honest about what it skipped.
-    const readyAt = await soakClock(guild.id, botId, gates);
+    const readyAt = await soakClock(guild.id, botId, gates, state.since);
     const soakMs = soakHours * 3_600_000;
     const elapsed = readyAt ? Date.now() - new Date(readyAt).getTime() : 0;
     const soakMet = !!readyAt && elapsed >= soakMs;
@@ -291,7 +474,12 @@ export async function evaluate(guild, botId, scanId, { soakHours = DEFAULT_SOAK_
         botId,
         name: meta?.name ?? member?.user?.username ?? scannedName ?? botId,
         feature: meta?.feature ?? features[0] ?? null,
+        state: 'candidate',
         features: capable,
+        // The jobs it is seen doing here: the ones the checks are about.
+        inUse: features,
+        // The jobs only a person can confirm, as this check worked them out. The confirmation is kept for these.
+        unverifiable: unverifiableHere,
         gates,
         ready: gates.every(g => g.pass === true),
         blockers: gates.filter(g => g.pass !== true).map(g => g.label),
@@ -306,10 +494,16 @@ export async function evaluate(guild, botId, scanId, { soakHours = DEFAULT_SOAK_
  * anything regresses. The soak window therefore measures uninterrupted readiness, not wall time
  * since somebody clicked a button.
  */
-async function soakClock(guildId, botId, gatesSoFar) {
+async function soakClock(guildId, botId, gatesSoFar, since = null) {
     const allPass = gatesSoFar.every(g => g.pass === true);
     const [[row]] = await pool.execute(
         'SELECT parity_ready_at FROM guild_retire_state WHERE guild_id = ? AND bot_id = ?', [guildId, botId]);
+    // A clock started before this bot left, or before it joined, is not this bot's clock: it starts again.
+    if (row?.parity_ready_at && since && !(new Date(row.parity_ready_at).getTime() > since)) {
+        await pool.execute(
+            'UPDATE guild_retire_state SET parity_ready_at = NULL WHERE guild_id = ? AND bot_id = ?', [guildId, botId]);
+        row.parity_ready_at = null;
+    }
 
     if (allPass && !row?.parity_ready_at) {
         await pool.execute(
@@ -359,7 +553,9 @@ async function observedFeatures(scanId, botId, meta) {
 
     const [rows] = await pool.execute(
         `SELECT id, bot_id, sample, occurrences, attributed, triggers, channels
-           FROM guild_scan_templates WHERE scan_id = ?`, [scanId]).catch(() => [[]]);
+           FROM guild_scan_templates WHERE scan_id = ?`, [scanId])
+        // silent: with nothing read, every job the bot can do is asked for, which is the stricter reading.
+        .catch(() => [[]]);
 
     const key = (s) => String(s ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
     const mine = rows.filter(r => {
@@ -372,14 +568,6 @@ async function observedFeatures(scanId, botId, meta) {
     return new Set(summariseBot(mine, featuresOf(meta)).families
         .filter(f => f.kind === 'feature')
         .map(f => f.feature));
-}
-
-/** The recorded "I have set up the parts you cannot check" statement, or null. */
-async function parityAck(guildId, botId) {
-    const [[state]] = await pool.execute(
-        'SELECT snapshot FROM guild_retire_state WHERE guild_id = ? AND bot_id = ?', [guildId, botId])
-        .catch(() => [[]]);
-    return readSnapshot(state?.snapshot)?.parity_ack ?? null;
 }
 
 /**
@@ -425,6 +613,8 @@ const ascii = (s) => String(s).replace(/[^\x20-\x7E]/g, '').slice(0, 400);
 export async function retire(guild, botId, { scanId, userId, soakHours = DEFAULT_SOAK_HOURS, overrideSoak = false } = {}) {
     const verdict = await evaluate(guild, botId, scanId, { soakHours, overrideSoak });
     if (!verdict.ready) {
+        // Gone, kept, ours or a webhook's name: said with that reason, where it used to be "blocked:" and nothing after it.
+        if (verdict.state && verdict.state !== 'candidate') return { ok: false, verdict, error: verdict.note };
         return { ok: false, verdict, error: `blocked: ${verdict.blockers.join('; ')}` };
     }
     await backupBeforeTakeover(guild, userId);
@@ -444,13 +634,14 @@ export async function retire(guild, botId, { scanId, userId, soakHours = DEFAULT
             .catch(err => logger.error(`[Retire] could not record soak waiver (removing anyway): ${err.message}`));
     }
 
-    const member = await guild.members.fetch(botId).catch(() => null);
+    const { member } = await memberNow(guild, botId);
     if (!member) return { ok: false, verdict, error: 'bot is not in the server' };
 
     const reason = ascii(`Replaced by ${guild.members.me?.user?.username ?? 'this bot'} - verified feature parity`);
     let method = 'kick';
 
     try {
+        // silent: without the list of integrations the bot is removed as a member instead.
         const integrations = await guild.fetchIntegrations().catch(() => null);
         const hit = integrations?.find(i => i.application?.id === botId);
         // Prefer the integration delete (clears slash commands too), but never let its failure abort
@@ -469,7 +660,8 @@ export async function retire(guild, botId, { scanId, userId, soakHours = DEFAULT
     await pool.execute(
         `INSERT INTO guild_retire_state (guild_id, bot_id, retired_at, retired_by, method)
          VALUES (?, ?, NOW(), ?, ?)
-         ON DUPLICATE KEY UPDATE retired_at = NOW(), retired_by = VALUES(retired_by), method = VALUES(method)`,
+         ON DUPLICATE KEY UPDATE retired_at = NOW(), retired_by = VALUES(retired_by), method = VALUES(method),
+                                 parity_ready_at = NULL`,
         [guild.id, botId, userId ?? null, method]);
 
     logger.info(`[Retire] ${verdict.name} (${botId}) removed from ${guild.name} via ${method}`);

@@ -22,7 +22,9 @@ export default {
             text: [
                 'Open **Confessions**. Turn on **Confessions**, choose the **Confession channel**, and select **Save**.',
                 '**Length** sets the shortest and longest confession (10 to 1,000 characters unless you change it), and **Wait between confessions** how long a member waits before the next one (5 minutes by default, 0 for no wait).',
-                'To check each one first, turn on **Require approval** and pick a **Review channel**. Each waiting confession is posted there with **Approve** and **Reject** buttons, for people with Manage Server; the same choice is under **Waiting for review** on the page.',
+                'To check each one first, turn on **Require approval** and pick a **Review channel**. Each waiting confession is posted there with **Approve**, **Approve with warning** and **Reject** buttons, for people with Manage Server; the same choice is under **Waiting for review** on the page.',
+                '**Approve with warning** asks for a short content warning, such as "self-harm". The confession is posted with that line in view and its text hidden until a member clicks it.',
+                'Under **Who can review**, choose roles whose members can use those buttons without Manage Server. They decide in the review channel only: the roles do not open the dashboard page or show who sent a confession.',
             ],
         },
         {

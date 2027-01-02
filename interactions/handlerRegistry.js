@@ -19,7 +19,7 @@ import { handleTicketControlButton } from './buttons/ticket_controls.js';
 import { handleSuggestionUpvote } from './buttons/suggestion_upvote.js';
 import { handleSuggestionDownvote } from './buttons/suggestion_downvote.js';
 import { handleSuggestionReviewButton, handleSuggestionRejectModal } from './buttons/suggestion_review.js';
-import { handleConfessionReview } from './buttons/confession_review.js';
+import { handleConfessionReview, handleConfessionWarning } from './buttons/confession_review.js';
 import { handleButton as handleTriviaButton } from '../core/trivia-manager.js';
 import { handleButton as handleBoardGameButton } from '../core/board-games/manager.js';
 import { handleLyricsButton } from '../core/music-lyrics-live.js';
@@ -273,7 +273,7 @@ export const buttonHandlers = {
   // Approve / Reject on a held suggestion's review card (core/suggestion-review.js).
   'sgr:approve:': handleSuggestionReviewButton,
   'sgr:reject:': handleSuggestionReviewButton,
-  // Approve / Reject on the card of a confession that waits for staff (core/confession-review.js).
+  // Approve / Approve with warning / Reject on the card of a confession that waits for staff (core/confession-review.js).
   'cfr:': handleConfessionReview,
 
   // Trivia handler
@@ -583,6 +583,8 @@ export const modalHandlers = {
   // command that hasn't existed since confess.js was folded into /fun, so every submission fell
   // through unhandled and died as "This interaction failed".
   'confession_modal': handleConfessModal,
+  // The content warning of "Approve with warning" on a confession's review card (cfr:warn:<id>).
+  'cfr:warn:': handleConfessionWarning,
 
   // /admin roles bulk-create. The options ride in the customId after the prefix,
   // so this stays message-independent and survives a restart mid-form.

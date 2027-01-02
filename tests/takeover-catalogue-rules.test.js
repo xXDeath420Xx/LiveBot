@@ -20,7 +20,6 @@ import pool from '../utils/db.js';
 import { CATALOGUE } from '../core/takeover-questions.js';
 import { CATALOGUE_SETUP, NO_RULE_NOTE } from '../core/takeover-catalogue.js';
 import { setUpWays, SET_UP_FEATURES, STANDING_SWITCHES } from '../core/takeover-manager.js';
-import { HAVE_TABLES } from '../core/takeover-questionnaire.js';
 import { isAutoVerifiable } from '../core/bot-retirement.js';
 import { FEATURES } from '../core/takeover-bots.js';
 import { FEATURE_SPECS, defaultsFor } from '../core/feature-config-spec.js';
@@ -150,12 +149,6 @@ test('"set up here already" in the plan reads tables and columns that exist', ()
     for (const [feature, table] of Object.entries(STANDING_SWITCHES)) {
         if (FEATURES[feature]?.kind !== 'standing') bad.push(`${feature}: not a standing feature`);
         if (!tableMade(table) || !columnOf(table, 'enabled')) bad.push(`${feature}: no ${table}.enabled`);
-    }
-    for (const [key, spec] of Object.entries(HAVE_TABLES)) {
-        const [table, where] = Array.isArray(spec) ? spec : [spec, ''];
-        if (!menu.includes(key)) bad.push(`${key}: not on the menu`);
-        if (!tableMade(table)) { bad.push(`${key}: no table ${table}`); continue; }
-        for (const c of columnsIn(where)) if (!columnOf(table, c)) bad.push(`${key}: no column ${table}.${c}`);
     }
     assert.deepEqual(bad, []);
     assert.deepEqual(columnsIn("paused = 0 AND streamer_id IN (SELECT streamer_id FROM streamers WHERE platform = 'tiktok')"), ['paused', 'streamer_id']);

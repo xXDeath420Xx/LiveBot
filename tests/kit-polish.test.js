@@ -267,14 +267,15 @@ test('throne: the page script parses and runs, and channel names cannot break ou
     assert.ok(!/wishlist_role/.test(saved), 'no wishlist role control (nothing reads it)');
 });
 
-test('confessions: member text goes in as text, with Approve / Reject wired by listeners', async () => {
+test('confessions: member text goes in as text, with Approve / Approve with warning / Reject wired by listeners', async () => {
     const html = render('confessions', { guild, channels: [] });
     const ids = ['confession-channel', 'require-approval', 'mod-channel', 'pending-confessions', 'recent-confessions',
-        'cfs-pending-count', 'cfs-save-status', 'cfs-enabled', 'cfs-cooldown', 'cfs-min-length', 'cfs-max-length'];
+        'cfs-pending-count', 'cfs-save-status', 'cfs-enabled', 'cfs-cooldown', 'cfs-min-length', 'cfs-max-length', 'cfk-reviewers', 'cfk-reviewers-note'];
     const { document, calls } = await runPage(html, ids, (url) => (url.endsWith('/confessions') ? {
         config: null,
         pendingConfessions: [{ id: 5, content: EVIL, submitted_at: '2026-10-12T10:00:00Z' }],
-        recentConfessions: [{ id: 4, content: EVIL, approved: 1, submitted_at: '2026-10-11T10:00:00Z' }],
+        recentConfessions: [{ id: 4, content: EVIL, approved: 1, content_warning: EVIL, submitted_at: '2026-10-11T10:00:00Z' }],
+        reviewerRoles: { ids: [], removed: 1, cannotSee: [EVIL] },
     } : { success: true }));
     const pending = document.getElementById('pending-confessions');
     const body = pending.find((n) => n.className.includes('cf-list-body'));
@@ -284,6 +285,12 @@ test('confessions: member text goes in as text, with Approve / Reject wired by l
     await new Promise((r) => setTimeout(r, 10));
     assert.ok(calls.some(([m, u]) => m === 'POST' && u.endsWith('/confessions/5/approve')), 'Approve posts for that confession');
     assert.ok(document.getElementById('recent-confessions').find((n) => n.textContent === 'Approved'));
+    assert.ok(document.getElementById('recent-confessions').find((n) => n.textContent === 'Warning: ' + EVIL), 'a reviewer\'s warning goes in as text too');
+    assert.ok(pending.find((n) => n.tagName === 'BUTTON' && n.textContent === 'Approve with warning'));
+    const note = document.getElementById('cfk-reviewers-note');
+    assert.equal(note.hidden, false);
+    assert.equal(note.textContent, 'One saved role was removed from this server and no longer counts. Save to take it off the list. @' + EVIL
+        + ' cannot see the review channel, so its members will not find the buttons. Allow View Channel there in Discord.');
 });
 
 test('achievements: names, descriptions, categories and icons go in as text', async () => {

@@ -89,6 +89,18 @@ test('a confession is refused without a word to anybody else about who wrote it'
     assert.deepEqual(cards(), []);
 });
 
+test('the content warning a reviewer puts over a confession is read by members, so it passes the filters like any shown text', async () => {
+    let i = press({ form: 'cfr:warn:12', fields: { warning: 'that is a badword' } });
+    assert.equal(await wordsRefused(i), true);
+    assert.equal(i.said[0].flags, 64);
+    assert.match(i.said[0].content, /filters certain words.*Nothing was posted/s);
+    i = press({ form: 'cfr:warn:12', fields: { warning: 'see https://bad-site.com/x' } });
+    assert.equal(await wordsRefused(i), true);
+    assert.match(i.said[0].content, /does not allow the link/);
+    assert.equal(await wordsRefused(press({ form: 'cfr:warn:12', fields: { warning: 'self-harm' } })), false);
+    assert.equal(await wordsRefused(press({ form: 'cfr:warn:12', fields: { warning: 'that is a badword' }, flags: [P.Administrator] })), false);
+});
+
 test('/run answers only the person, and a typed command is taken away like any other message', async () => {
     const i = press({});
     const shim = messageShim(i, 'engage tags create name:x content:badword');

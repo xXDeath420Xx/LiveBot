@@ -91,8 +91,8 @@ test('the condition is the one the feature runs on, not that a row exists', asyn
     await catalogueWork(guild, wanted('feat_events', 'feat_confessions', 'feat_twitchsched', 'feat_pokemon'));
     assert.match(asked[0], /is_enabled = 1 AND channel_id IS NOT NULL/);
     assert.match(asked[1], /enabled = 1 AND COALESCE\(channel_id, ''\) <> ''/);
-    assert.match(asked[2], /`is_enabled` = 1/);
-    assert.match(asked[3], /`spawn_enabled` = 1/);
+    assert.match(asked[2], /AND is_enabled = 1/);
+    assert.match(asked[3], /AND spawn_enabled = 1/);
 });
 
 test('the grow toolkit counts only when this server switched it on itself', async () => {
@@ -175,7 +175,7 @@ test('a standing feature that is switched off here is not called "already deploy
     db();
     assert.equal(await switchedOffHere('music', guild), 'It is switched off in this server: switch it on on the Music page.', 'music is off until it is switched on');
     for (const f of ['economy', 'giveaways', 'polls', 'emoji', 'welcome']) assert.equal(await switchedOffHere(f, guild), null, f);
-    db({ music_config: [{ enabled: 1 }], economy_config: [{ enabled: 0 }], guild_feature_flags: (sql) => (/'polls'/.test(sql) ? [{ enabled: 0 }] : [{ enabled: 1 }]) });
+    db({ music_config: [{ v: 1 }], economy_config: [{ v: 0 }], guild_feature_flags: flags({ polls: 0, giveaways: 1 }) });
     assert.deepEqual([await switchedOffHere('music', guild), await switchedOffHere('giveaways', guild)], [null, null]);
     assert.match(await switchedOffHere('economy', guild), /on the Economy page\.$/);
     assert.match(await switchedOffHere('polls', guild), /in the Feature catalog\.$/);

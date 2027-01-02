@@ -13,7 +13,7 @@ export default {
         caption: 'The reply to /utilities takeover bots: which bots CertiFried covers, and one to keep.',
     },
     before: [
-        'The page is on the dashboard under **Settings**, then **Replace other bots**. Anyone with **Manage Server** can scan and preview. Only the server owner can approve the profile, send the owner\'s questions, post panels and remove a bot, and only the owner can use `/utilities takeover`.',
+        'The page is on the dashboard under **Settings**, then **Replace other bots**. Anyone with **Manage Server** can scan and preview. Only the server owner can approve the profile, send the questions, post panels and remove a bot, and only the owner can use `/utilities takeover`.',
     ],
     steps: [
         {
@@ -33,7 +33,7 @@ export default {
         {
             title: 'Set up the replacements',
             text: [
-                '**Get the link** under **What the server owner wants** makes a private questionnaire for the server owner, who often has no dashboard login. Treat the link like a key; **Revoke link** turns it off.',
+                '**Get the link** under **What the server wants** makes a private form. The server owner or any admin can fill it in, with no dashboard login. Treat the link like a key; **Revoke link** turns it off.',
                 'Under **Apply feature parity**, press **Preview plan**, tick the steps you want and press **Apply selected**. This writes settings only, carrying live values across: a counting channel carries on from the old bot\'s last number. It never posts, edits or deletes a message and never removes a bot.',
                 'Before the first change the server is saved as a backup, "Before replacing other bots" with the date, on the **Backups** page. If that fails, nothing is changed.',
             ],
@@ -59,7 +59,7 @@ export default {
         'Some bots keep data that leaves with them: levels in MEE6 and Arcane (bring them over first, see above), levels and currency in Tatsu, balances in UnbelievaBoat, reaction-role panels and tags in Carl-bot, and custom command scripts in YAGPDB. Removal stays blocked until the owner confirms the export with the **I exported** button.',
         'Jobs that need a person to choose a channel or a role, such as welcome messages and auto-roles, cannot be checked automatically. Set them up, then press **I set these up myself**.',
         'A removed bot\'s integration is deleted, which also clears its slash commands. If that fails, the bot is kicked.',
-        '`/utilities takeover plan` shows the plan in Discord with an **Apply** button that works for 10 minutes. `/utilities takeover execute` is a dry run unless you add `confirm:` with the server name, and a real run needs a finished dashboard scan. As on the dashboard, the 24-hour wait is kept unless you add `waive-soak:True`.',
+        '`/utilities takeover plan` shows the plan in Discord with a button to apply it that works for 10 minutes. `/utilities takeover execute` is a dry run unless you add `confirm:` with the server name, and a real run needs a finished dashboard scan. As on the dashboard, the 24-hour wait is kept unless you add `waive-soak:SKIP SOAK`, typed exactly so.',
         'Bots with nothing to replace, such as DISBOARD or Xenon, can never be removed from here.',
     ],
     related: ['backups', 'getting-started', 'custom-bot'],

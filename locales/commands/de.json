@@ -945,7 +945,7 @@
  "utilities.takeover.bots.description": "Bekannte Bots auf diesem Server auflisten",
  "utilities.takeover.execute.description": "GESAMTE Übernahme in einem Rutsch: Konfig, Panels, Tree-Fire, alle alten Bots entfernen.",
  "utilities.takeover.execute.confirm.description": "Servernamen EXAKT eingeben, um es wirklich auszuführen. Leer = Probelauf (ändert nichts).",
- "utilities.takeover.execute.waive-soak.description": "24h-Wartezeit beim Entfernen auslassen — nur das Warten, nie die Paritätsprüfung (Std.: ja)",
+ "utilities.takeover.execute.waive-soak.description": "SKIP SOAK eintippen, um die 24h-Wartezeit auszulassen. Nur das Warten, nie die Paritätsprüfung",
  "utilities.takeover.execute.exclude.description": "Kommagetrennte Bot-IDs, die unangetastet bleiben (nach dem Probelauf)",
  "utilities.channel-access.description": "Kanalfreigaben pro Nutzer durch Rolle ersetzen",
  "utilities.channel-access.scan.description": "Kanäle mit Zugriff pro Nutzer statt per Rolle auflisten",

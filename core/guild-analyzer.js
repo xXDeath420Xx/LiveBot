@@ -88,18 +88,26 @@ export function walkComponents(components, out = { text: [], labels: [] }, depth
 }
 
 /**
+ * The marks of a shape ("embed:", "ui:", "attachment", and the sign between its parts) say what KIND of part
+ * follows, and the classifier reads them. Text a bot was made to repeat must not be able to write them: a
+ * message that says "embed:member banned" is words, not an embed.
+ */
+const unjoined = (s) => String(s).replace(/⟡/g, '·');
+const asText = (s) => unjoined(s).replace(/^\s*(?=(?:embed|ui):|attachment\s*$)/i, '"');
+
+/**
  * Reduce a message to its shape. Two messages with the same shape came from the same code path
  * in the originating bot, which is what we actually want to enumerate.
  */
 export function templateOf(msg) {
     const parts = [];
 
-    if (msg.content) parts.push(msg.content);
+    if (msg.content) parts.push(asText(msg.content));
 
     for (const e of msg.embeds ?? []) {
-        const bits = [e.title, e.author?.name, e.description?.slice(0, 120)].filter(Boolean);
+        const bits = [e.title, e.author?.name, e.description?.slice(0, 120)].filter(Boolean).map(unjoined);
         // Field *names* are structural; their values are data.
-        const fields = (e.fields ?? []).map(f => f.name).filter(Boolean);
+        const fields = (e.fields ?? []).map(f => f.name).filter(Boolean).map(unjoined);
         if (bits.length || fields.length) parts.push(`embed:${[...bits, ...fields].join('|')}`);
     }
 
@@ -108,7 +116,7 @@ export function templateOf(msg) {
     // button labels sees a blank message and the bot looks silent. That is not hypothetical: it
     // hid an entire feed bot's output — 95 posts — from the first scan that met one.
     const { text: uiText, labels } = walkComponents(msg.components ?? []);
-    if (uiText.length) parts.push(uiText.join('\n'));
+    if (uiText.length) parts.push(asText(uiText.join('\n')));
     if (labels.length) parts.push(`ui:${labels.join('|')}`);
 
     if (!parts.length && (msg.attachments?.size || msg.attachments?.length)) parts.push('attachment');
@@ -308,9 +316,18 @@ async function walk(guild, scanId) {
             await markPresence(scanId, guild);
             await pool.execute("UPDATE guild_scans SET status = 'complete', finished_at = NOW() WHERE id = ?", [scanId]);
             logger.info(`[Analyzer] scan ${scanId} of ${guild.name} complete`);
+            // A profile read before this scan is older than what the page now shows beside it.
+            try {
+                const { refreshAfterScan } = await import('./takeover-profile.js');
+                const did = await refreshAfterScan(guild);
+                if (did === 'read again') logger.info(`[Analyzer] ${guild.name}: the profile was older than scan ${scanId} and was read again`);
+            } catch (err) {
+                logger.warn(`[Analyzer] ${guild.name}: the profile could not be read again after scan ${scanId}; the page says it is older than the scan: ${err.message}`);
+            }
         }
     } catch (err) {
         await pool.execute("UPDATE guild_scans SET status = 'failed', finished_at = NOW(), error = ? WHERE id = ?",
+            // silent: the scan's own error is thrown just below; this only records it.
             [String(err.message).slice(0, 500), scanId]).catch(() => {});
         throw err;
     } finally {
@@ -473,12 +490,23 @@ async function flush(scanId, bots, templates, handle) {
 }
 
 /** Flag which of the bots we saw in history are still members today. */
-async function markPresence(scanId, guild) {
+export async function markPresence(scanId, guild) {
     const [rows] = await pool.execute("SELECT bot_id FROM guild_scan_bots WHERE scan_id = ? AND kind = 'bot'", [scanId]);
     for (const r of rows) {
-        const member = await guild.members.fetch(r.bot_id).catch(() => null);
+        // Gone only when Discord says so (unknown member, unknown user). Any other failure used to be written
+        // down as "left the server", and the page then showed a bot that is here as gone.
+        let here = true;
+        try { await guild.members.fetch(r.bot_id); }
+        catch (err) {
+            if (err?.code === 10007 || err?.code === 10013) {
+                here = false;
+                // What was confirmed for it, and the hours its replacement had run, do not carry to a bot that comes back.
+                const { noteGone } = await import('./bot-retirement.js');
+                await noteGone(guild.id, r.bot_id);
+            } else logger.warn(`[Analyzer] ${guild.id}: could not ask whether ${r.bot_id} is still here (${err.message}); kept as present`);
+        }
         await pool.execute('UPDATE guild_scan_bots SET present = ? WHERE scan_id = ? AND bot_id = ?',
-            [member ? 1 : 0, scanId, r.bot_id]);
+            [here ? 1 : 0, scanId, r.bot_id]);
     }
 }
 

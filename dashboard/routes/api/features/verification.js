@@ -2,7 +2,7 @@
  * Verification API — `/api/guilds/:guildId/verification/*`
  *
  * The dashboard's Verification page (views/partials/manage/verification.ejs): verification settings
- * (on/off, I agree vs CAPTCHA, tries, time limit, fail action, DMs, panel text, roles, channel,
+ * (on/off, I agree vs CAPTCHA, tries, time limit, fail action, DMs, panel text, roles, the roles that cannot verify, channel,
  * "still unverified after N days"), panel re-post, the setup wizard (preview, apply with progress,
  * undo), 30-day stats with the verification rate, the activity log (GET /log: every verification, auto-prune and
  * inactivity event plus staff queue actions, filtered, searched, keyset-paged, polled live, CSV export), the CAPTCHA clock, auto-prune
@@ -25,7 +25,7 @@ import { liveConfigAccess } from '../../../../core/protection-exempt.js';
 import { logFeatureEvent, userLabel } from '../../../../core/feature-log.js';
 import v from '../../../../core/verification.js';
 import prune from '../../../../core/auto-prune.js';
-import { validateSettings, LIMITS, DEFAULTS, MODES, FAIL_ACTIONS, LOCK_STRATEGIES } from '../../../../core/verification-logic.js';
+import { validateSettings, checkHeldRoles, LIMITS, DEFAULTS, MODES, FAIL_ACTIONS, LOCK_STRATEGIES, MAX_HELD_ROLES } from '../../../../core/verification-logic.js';
 import { PRUNE_LIMITS, PRUNE_ACTIONS, MAX_BYPASS_ROLES } from '../../../../core/auto-prune-logic.js';
 import { closeDeadline } from '../../../../core/temp-access-manager.js';
 import inactivity from '../../../../core/inactivity-prune.js';
@@ -112,7 +112,7 @@ router.get('/', async (req, res) => {
         const me = guild.members.me;
         res.json({
             actor,
-            limits: { ...LIMITS, prune: PRUNE_LIMITS, maxBypass: MAX_BYPASS_ROLES, inactive: INACTIVE_LIMITS, maxExempt: MAX_EXEMPT_ROLES, maxExemptUsers: MAX_EXEMPT_USERS },
+            limits: { ...LIMITS, prune: PRUNE_LIMITS, maxBypass: MAX_BYPASS_ROLES, maxHeld: MAX_HELD_ROLES, inactive: INACTIVE_LIMITS, maxExempt: MAX_EXEMPT_ROLES, maxExemptUsers: MAX_EXEMPT_USERS },
             inactiveDefaults: INACTIVE_DEFAULTS,
             choices: { modes: MODES, failActions: FAIL_ACTIONS, strategies: LOCK_STRATEGIES, pruneActions: PRUNE_ACTIONS },
             defaults: DEFAULTS,
@@ -232,7 +232,7 @@ router.post('/settings', async (req, res) => {
     const guild = req.guildObject;
     const input = {};
     for (const k of ['enabled', 'mode', 'attempts', 'windowMinutes', 'failAction', 'timeoutMinutes', 'failDm',
-        'verifiedRoleId', 'unverifiedRoleId', 'channelId', 'panelTitle', 'panelText', 'unverifiedKickDays']) {
+        'verifiedRoleId', 'unverifiedRoleId', 'channelId', 'panelTitle', 'panelText', 'unverifiedKickDays', 'heldRoleIds']) {
         if (b[k] !== undefined) input[k] = b[k];
     }
     const { patch, errors } = validateSettings(input);
@@ -248,6 +248,14 @@ router.post('/settings', async (req, res) => {
         if (!ch || ch.type !== ChannelType.GuildText) return res.status(400).json({ error: 'Pick a text channel in this server.' });
     }
     try {
+        // Roles that cannot verify, against the server as it is now and the two roles as they will be after this save.
+        const saved = await v.getVerifyConfig(guild.id);
+        const verifiedId = patch.verified_role_id ?? saved?.verifiedRoleId ?? null;
+        const unverifiedId = patch.unverified_role_id !== undefined ? patch.unverified_role_id : saved?.unverifiedRoleId ?? null;
+        const heldNow = input.heldRoleIds !== undefined ? input.heldRoleIds : saved?.heldRoleIds || [];
+        const held = checkHeldRoles(heldNow, { everyoneId: guild.id, verifiedRoleId: verifiedId, unverifiedRoleId: unverifiedId, roles: guild.roles.cache });
+        if (held.errors.length) return res.status(400).json({ error: held.errors.join(' ') });
+        if (input.heldRoleIds !== undefined) patch.held_role_ids = held.list.length ? JSON.stringify(held.list) : null;
         const no = await refuseGiven(req, 'verified roles', { verified: patch.verified_role_id, unverified: patch.unverified_role_id }, { on: patch.enabled });
         if (no) return res.status(400).json({ error: no });
         const cfg = await v.saveVerifyConfig(guild.id, patch);
@@ -255,9 +263,12 @@ router.post('/settings', async (req, res) => {
         void logFeatureEvent(() => (guild), 'join-gate.verifySettings', () => ({
             title: '⚙️ Verification Settings Changed',
             fields: [['By', userLabel(req.user.id)], ['Verification', v.describeConfig(cfg)],
-                ['Still-unverified cleanup', cfg.unverifiedKickDays ? `after ${cfg.unverifiedKickDays} days` : 'off']],
+                ['Still-unverified cleanup', cfg.unverifiedKickDays ? `after ${cfg.unverifiedKickDays} days` : 'off'],
+                ['Roles that cannot verify', cfg.heldRoleIds.length ? String(cfg.heldRoleIds.length) : 'none']],
         }));
-        res.json({ ok: true, config: { ...cfg, wizard: undefined }, describe: v.describeConfig(cfg) });
+        // The list was sent but the database has no place for it yet (before migration 797): say so instead of "saved".
+        const heldNotSaved = !!patch.held_role_ids && !cfg.heldRoleIds.length;
+        res.json({ ok: true, config: { ...cfg, wizard: undefined }, describe: v.describeConfig(cfg), ...(heldNotSaved ? { heldNotSaved } : {}) });
     } catch (err) {
         fail(res, 'save the settings', err);
     }

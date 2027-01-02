@@ -194,6 +194,7 @@ test('/setup: the verified role is one this person could give, and never one wit
         await handleSetupRoleSelect({
             inGuild: () => true, guild: s.guild, guildId: G, user: { id: by, tag: 'x' }, member, memberPermissions: perms(P.ManageGuild), customId: 'setup_role_verification', values: [role], client: s.guild.client,
             reply: async (m) => { said.push(m.content); }, update: async () => {}, followUp: async (m) => { said.push(m.content); }, editReply: async (m) => { said.push(m.content); },
+            deferUpdate: async function () { this.deferred = true; },
         });
         return [said.join(), wrote.some((q) => /INTO verify_config/.test(q))];
     };
@@ -214,7 +215,8 @@ test('/setup and /systems auto-track: switching something on gives the role it h
         wrote = [];
         await handler({
             inGuild: () => true, guild: s.guild, guildId: G, user: { id: by, tag: 'x' }, memberPermissions: perms(P.ManageGuild), customId, values: [LOG], client: s.guild.client,
-            reply: async (m) => { said.push(m.content); }, update: async () => {}, followUp: async () => {}, editReply: async () => {},
+            reply: async (m) => { said.push(m.content); }, update: async () => {}, followUp: async (m) => { said.push(m.content); }, editReply: async () => {},
+            deferUpdate: async function () { this.deferred = true; },
         });
         return [said.join(), wrote.filter((q) => /INTO (birthday|level)_config/.test(q)).length];
     };

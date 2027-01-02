@@ -264,7 +264,7 @@ export function apiCheckGuildAdmin(req, res, next) {
             if (!guildObject) {
                 const pending = botPending(req);
                 if (pending) return sendReconnecting(req, res, pending, 'Bot is not in this server');
-                return res.status(403).json({ error: 'Bot is not in this server' });
+                return res.status(403).json({ error: 'Bot is not in this server', code: 'bot_not_in_server' });
             }
 
             req.guildObject = guildObject;
@@ -299,7 +299,7 @@ export function apiCheckGuildAdmin(req, res, next) {
         if (!guildObject) {
             const pending = botPending(req);
             if (pending) return sendReconnecting(req, res, pending, 'Bot is not in this server');
-            return res.status(403).json({ error: 'Bot is not in this server' });
+            return res.status(403).json({ error: 'Bot is not in this server', code: 'bot_not_in_server' });
         }
 
         // The bitfield above is from login: confirm live (5-minute cache) that they still manage this server.

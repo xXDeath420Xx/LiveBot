@@ -945,7 +945,7 @@
  "utilities.takeover.bots.description": "Liste les bots connus présents sur ce serveur",
  "utilities.takeover.execute.description": "Lance TOUTE la reprise d'un coup : config, panneaux, tree fire, retrait de chaque bot en place.",
  "utilities.takeover.execute.confirm.description": "Tape EXACTEMENT le nom du serveur pour l'exécuter. Vide = simulation (rien ne change).",
- "utilities.takeover.execute.waive-soak.description": "Saute l'attente de 24h avant retrait ; jamais les vérifs de parité (par défaut : oui)",
+ "utilities.takeover.execute.waive-soak.description": "Tape SKIP SOAK pour sauter l'attente de 24h. Seulement l'attente, jamais les vérifs de parité",
  "utilities.takeover.execute.exclude.description": "ID de bots à épargner, séparés par des virgules (après lecture d'une simulation)",
  "utilities.channel-access.description": "Remplace les accès par membre par un rôle",
  "utilities.channel-access.scan.description": "Liste les salons avec accès par membre au lieu d'un rôle",

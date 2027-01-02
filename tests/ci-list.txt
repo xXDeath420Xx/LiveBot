@@ -584,6 +584,8 @@ tests/vc-sound-config.test.js
 tests/sound-upload-form.test.js
 tests/verification-log.test.js
 tests/verify-prune.test.js
+tests/verify-held-roles.test.js
+tests/verify-held-roles-save.test.js
 tests/voice-camp-helpers.test.js
 tests/upload-limit.test.js
 tests/voice-recording-mixer.test.js
@@ -896,6 +898,8 @@ tests/takeover-page-stays-open.test.js
 tests/takeover-panel-roles.test.js
 tests/takeover-panel-reading.test.js
 tests/takeover-after-scan.test.js
+tests/takeover-scenarios.test.js
+tests/takeover-static-guard.test.js
 tests/migration-531-smoke-grandfather.test.js
 tests/twitch-client-channel-sync.test.js
 tests/team-apply-page.test.js
@@ -1069,3 +1073,10 @@ tests/takeover-catalogue-rules.test.js
 tests/takeover-catalogue-seen.test.js
 tests/streamer-paste.test.js
 tests/streamer-auto-added.test.js
+tests/feature-setup.test.js
+tests/first-setup.test.js
+tests/guild-join.test.js
+tests/takeover-form-answers.test.js
+tests/takeover-profile-fresh.test.js
+tests/takeover-shapes.test.js
+tests/takeover-typed-and-left.test.js

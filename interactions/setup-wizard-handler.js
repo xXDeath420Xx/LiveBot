@@ -22,6 +22,8 @@ import {
     applyFeature,
     applyPreset,
     setupableFeatures,
+    refuseProtection,
+    refuseChannel,
     PRESETS,
 } from '../core/setup-wizard.js';
 import { turnOnBasics } from '../core/basics.js';
@@ -32,7 +34,7 @@ import { refuseRoles, refuseSwitchOn } from '../core/given-roles.js';
 /** Server-log line for a feature switched on from /setup (the wizard re-renders; this is the record). */
 function logFeatureApplied(interaction, featureKey, { channelId, roleId } = {}) {
     let name = featureKey;
-    try { name = setupableFeatures().find((f) => f.key === featureKey)?.name || featureKey; } catch { /* the name is cosmetic */ }
+    try { name = setupableFeatures().find((f) => f.key === featureKey)?.name || featureKey; } catch { /* silent: the name is cosmetic, the key stands in */ }
     void logFeatureEvent(() => (interaction.guild), 'system.setupApplied', () => ({
         title: '🛠️ Setup Applied',
         description: `**${name}** was set up with \`/setup\`.`,
@@ -56,24 +58,35 @@ async function guard(interaction) {
         await interaction.reply({
             content: interaction.t?.('errors.guild_only') ?? 'Use this in a server.',
             flags: MessageFlags.Ephemeral,
-        }).catch(() => {});
+        }).catch(() => {});   // silent: the refusal is all there was to say; nothing is done either way
         return false;
     }
     if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
         await interaction.reply({
             content: interaction.t?.('errors.no_permission') ?? '🚫 You need **Manage Server** to use setup.',
             flags: MessageFlags.Ephemeral,
-        }).catch(() => {});
+        }).catch(() => {});   // silent: the refusal is all there was to say; nothing is done either way
         return false;
     }
     return true;
 }
 
+/**
+ * Every press is acknowledged before anything is read from the database: Discord waits three seconds for an
+ * answer, and a slow read used to end as "This interaction failed" with the change made all the same.
+ * After this the screen is drawn with editReply, and a refusal is a private follow-up.
+ */
+const acknowledge = (interaction) => interaction.deferUpdate();
+const refuse = (interaction, content) => {
+    const body = { content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } };
+    return interaction.deferred || interaction.replied ? interaction.followUp(body) : interaction.reply(body);
+};
+
 /** Switching a feature on gives the roles it has stored again (core/given-roles.js). True when this person may not, and has been told why. */
 async function mayNotSwitchOn(interaction, ...features) {
     for (const key of features) {
         const no = await refuseSwitchOn({ guild: interaction.guild, guildId: interaction.guildId, userId: interaction.user.id }, key);
-        if (no) return await interaction.reply({ content: no, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }), true;
+        if (no) return await refuse(interaction, no), true;
     }
     return false;
 }
@@ -82,6 +95,7 @@ async function mayNotSwitchOn(interaction, ...features) {
 async function fail(interaction, error, context) {
     logger.error('[setup] handler failed', { error: error.message, customId: interaction.customId, ...context });
     const body = { content: `Setup hit an error: ${error.message}`, flags: MessageFlags.Ephemeral };
+    // silent: the error itself is logged above; this is only telling the person, and there is no second way to.
     if (interaction.replied || interaction.deferred) await interaction.followUp(body).catch(() => {});
     else await interaction.reply(body).catch(() => {});
 }
@@ -100,29 +114,30 @@ export async function handleSetupButton(interaction) {
         const { action, arg } = parse(interaction.customId);
         const guildId = interaction.guildId;
 
+        if (action === 'apply' && (arg === 'basics' || arg === 'basics_new')) return await runBasics(interaction, { createChannel: arg === 'basics_new' });
+        await acknowledge(interaction);
+
         if (action === 'home') {
-            return interaction.update(await renderHome(guildId, interaction.guild.name));
+            return interaction.editReply(await renderHome(guildId, interaction.guild.name));
         }
 
         if (action === 'cat') {
-            return interaction.update(await renderCategory(guildId, arg));
+            return interaction.editReply(await renderCategory(guildId, arg));
         }
 
         if (action === 'on') {
             if (await mayNotSwitchOn(interaction, arg)) return;
+            // One of the three protections, where the bot lacks what it needs: said, and left off.
+            const cannot = await refuseProtection(interaction.guild, arg);
+            if (cannot) return refuse(interaction, cannot);
             await applyFeature(guildId, arg, {});
             logFeatureApplied(interaction, arg);
             // Re-render the feature so the status flips in place. Confirming the
             // click did something beats jumping the user somewhere else.
-            return interaction.update(await renderFeature(guildId, arg));
+            return interaction.editReply(await renderFeature(guildId, arg));
         }
 
-        if (action === 'apply' && (arg === 'basics' || arg === 'basics_new')) return await runBasics(interaction, { createChannel: arg === 'basics_new' });
-
         if (action === 'apply') {
-            // A preset can enable several features; defer so Discord's 3-second
-            // interaction window isn't the limit on how many it may contain.
-            await interaction.deferUpdate();
             const result = await applyPreset(guildId, arg, { guild: interaction.guild, guildId, userId: interaction.user.id });
             if (result.enabled.length || result.failed.length) {
                 const preset = PRESETS[arg];
@@ -141,7 +156,7 @@ export async function handleSetupButton(interaction) {
         }
 
         // Unknown action — re-render home rather than leave the message dead.
-        return interaction.update(await renderHome(guildId, interaction.guild.name));
+        return interaction.editReply(await renderHome(guildId, interaction.guild.name));
     } catch (error) {
         await fail(interaction, error, { guildId: interaction.guildId });
     }
@@ -154,13 +169,14 @@ export async function handleSetupSelect(interaction) {
         const { action } = parse(interaction.customId);
         const chosen = interaction.values?.[0];
         const guildId = interaction.guildId;
+        await acknowledge(interaction);
 
-        if (action === 'preset' && chosen === 'basics') return interaction.update(await renderBasics(interaction.guild));
-        if (action === 'preset') return interaction.update(await renderPreset(guildId, chosen));
-        if (action === 'cat') return interaction.update(await renderCategory(guildId, chosen));
-        if (action === 'feat') return interaction.update(await renderFeature(guildId, chosen));
+        if (action === 'preset' && chosen === 'basics') return interaction.editReply(await renderBasics(interaction.guild));
+        if (action === 'preset') return interaction.editReply(await renderPreset(guildId, chosen, interaction.guild));
+        if (action === 'cat') return interaction.editReply(await renderCategory(guildId, chosen));
+        if (action === 'feat') return interaction.editReply(await renderFeature(guildId, chosen));
 
-        return interaction.update(await renderHome(guildId, interaction.guild.name));
+        return interaction.editReply(await renderHome(guildId, interaction.guild.name));
     } catch (error) {
         await fail(interaction, error, { guildId: interaction.guildId });
     }
@@ -172,10 +188,15 @@ export async function handleSetupChannelSelect(interaction) {
         if (!(await guard(interaction))) return;
         const { arg: featureKey } = parse(interaction.customId);
         if (featureKey === 'basics') return await runBasics(interaction, { channelId: interaction.values?.[0] });
+        const channelId = interaction.values?.[0];
+        await acknowledge(interaction);
+        // A channel the bot cannot write in: refused with the permission that is missing, nothing saved.
+        const cannot = refuseChannel(interaction.guild, channelId);
+        if (cannot) return refuse(interaction, cannot);
         if (await mayNotSwitchOn(interaction, featureKey)) return;
-        await applyFeature(interaction.guildId, featureKey, { channelId: interaction.values?.[0] });
-        logFeatureApplied(interaction, featureKey, { channelId: interaction.values?.[0] });
-        return interaction.update(await renderFeature(interaction.guildId, featureKey));
+        await applyFeature(interaction.guildId, featureKey, { channelId });
+        logFeatureApplied(interaction, featureKey, { channelId });
+        return interaction.editReply(await renderFeature(interaction.guildId, featureKey, { channelId }));
     } catch (error) {
         await fail(interaction, error, { guildId: interaction.guildId });
     }
@@ -186,12 +207,14 @@ export async function handleSetupRoleSelect(interaction) {
     try {
         if (!(await guard(interaction))) return;
         const { arg: featureKey } = parse(interaction.customId);
+        const roleId = interaction.values?.[0];
+        await acknowledge(interaction);
         // The one feature with a role to choose is verification. It is switched on with it, so a stored unverified role is given again too.
-        const no = await refuseRoles({ guild: interaction.guild, guildId: interaction.guildId, userId: interaction.user.id }, 'verified roles', { verified: interaction.values?.[0] }, { on: true });
-        if (no) return await interaction.reply({ content: no, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
-        await applyFeature(interaction.guildId, featureKey, { roleId: interaction.values?.[0] });
-        logFeatureApplied(interaction, featureKey, { roleId: interaction.values?.[0] });
-        return interaction.update(await renderFeature(interaction.guildId, featureKey));
+        const no = await refuseRoles({ guild: interaction.guild, guildId: interaction.guildId, userId: interaction.user.id }, 'verified roles', { verified: roleId }, { on: true });
+        if (no) return await refuse(interaction, no);
+        await applyFeature(interaction.guildId, featureKey, { roleId });
+        logFeatureApplied(interaction, featureKey, { roleId });
+        return interaction.editReply(await renderFeature(interaction.guildId, featureKey, { roleId }));
     } catch (error) {
         await fail(interaction, error, { guildId: interaction.guildId });
     }

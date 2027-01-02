@@ -1,5 +1,5 @@
 <%#
-  Setup checklist on the server overview: "N of M recommended setup steps done" with a link to the
+  Setup checklist on the server overview: "N of M setup steps done" with a link to the
   exact setting for each missing step (core/setup-checklist.js via GET /api/guilds/:id/insight/checklist).
   The first steps (kind "recommended") are the ones new servers set up first, in that order, and each
   also links its guide on /docs/guides. While one of the four main protections is off, "Turn on the basics" (_basics.ejs) is on top.
@@ -133,7 +133,12 @@
         if (!data || !data.total || data.complete || data.hidden) { box.hidden = true; return; }
         var todo = data.items.filter(function (i) { return !i.done; });
         var done = data.items.filter(function (i) { return i.done; });
-        document.getElementById('cfChecklistSub').textContent = data.done + ' of ' + data.total + ' recommended setup steps done';
+        // "Recommended" is one kind of step (the ones with a guide). The count is of all the steps, so it is not
+        // called that; the recommended ones are counted beside it.
+        var rec = data.items.filter(function (i) { return i.kind === 'recommended'; });
+        var recDone = rec.filter(function (i) { return i.done; }).length;
+        document.getElementById('cfChecklistSub').textContent = data.done + ' of ' + data.total + ' setup steps done'
+            + (rec.length ? ', ' + recDone + ' of ' + rec.length + ' of the recommended ones' : '');
         document.getElementById('cfChecklistBar').style.width = Math.round((data.done / data.total) * 100) + '%';
         var t = document.getElementById('cfChecklistTodo');
         t.textContent = '';

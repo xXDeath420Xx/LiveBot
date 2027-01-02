@@ -19,6 +19,7 @@ import { saveSpamSettings } from '../core/adaptive-spam-settings.js';
 import { saveSelfbotSettings, selfbotForm } from '../core/selfbot-settings.js';
 import { dashboardChannelChoice, channelIdsForDb } from '../core/auto-publisher-rules.js';
 import logger from '../utils/logger.js';
+import { maskLinkKeys } from '../utils/link-key.js';
 import { captureError } from '../utils/error-tracking.js';
 import configCache from '../utils/configCache.js';
 import { getCatalog } from '../core/command-catalog.js';
@@ -896,7 +897,8 @@ function start(botClient) {
     // Global request logger for debugging (only logs at debug level)
     app.use((req, res, next) => {
         if (req.method === 'POST') {
-            logger.debug('[Dashboard POST]', { method: req.method, path: req.path, bodyKeys: Object.keys(req.body || {}) });
+            // The path of a private link holds its key, and the key is the permission: a short hash of it is logged.
+            logger.debug('[Dashboard POST]', { method: req.method, path: maskLinkKeys(req.path), bodyKeys: Object.keys(req.body || {}) });
         }
         next();
     });
@@ -1358,6 +1360,19 @@ function start(botClient) {
         } catch (err) {
             logger.warn('[Landing Chooser] Failed to get Twitch channel count:', { error: err.message });
         }
+        // Streamers who really use the stream bot: a channel linked, or the Studio app or the dock connected.
+        let streamBotStreamers = 0;
+        try {
+            const [[sb]] = await pool.execute(
+                `SELECT COUNT(*) AS c FROM stream_bot_profiles p
+                  WHERE p.enabled = 1
+                    AND (EXISTS (SELECT 1 FROM stream_bot_channels c WHERE c.profile_id = p.id)
+                      OR EXISTS (SELECT 1 FROM stream_bot_devices d WHERE d.profile_id = p.id AND d.revoked_at IS NULL))`
+            );
+            streamBotStreamers = sb?.c || 0;
+        } catch (err) {
+            logger.warn('[Landing Chooser] Failed to get the stream bot count:', { error: err.message });
+        }
         // From the table, not the bot process's in-memory list (core/scam-domain-count.js).
         try {
             phishingBlocked = await scamDomainCount(pool);
@@ -1378,6 +1393,7 @@ function start(botClient) {
             kickChannels,
             kickEnrolled,
             twitchChannels,
+            streamBotStreamers,
             phishingBlocked,
             // Public app listing for the main bot. Built from the same client id the
             // OAuth flow uses so the link can't drift from the application it describes.

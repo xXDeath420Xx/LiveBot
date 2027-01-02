@@ -945,7 +945,7 @@
  "utilities.takeover.bots.description": "このサーバーにある既知のボットを一覧表示",
  "utilities.takeover.execute.description": "移行全体を一括実行: 設定、パネル、ツリー実行、既存ボットをすべて削除",
  "utilities.takeover.execute.confirm.description": "本番実行するにはサーバー名を正確に入力。空欄でドライラン（何も変更しない）",
- "utilities.takeover.execute.waive-soak.description": "削除時の24時間の同等性確認待ちを省略（待機のみ、同等性チェックは省略しない。既定: はい）",
+ "utilities.takeover.execute.waive-soak.description": "SKIP SOAK と入力すると削除時の24時間の待機を省略（待機のみ。同等性チェックは省略しない）",
  "utilities.takeover.execute.exclude.description": "残しておくボットID（カンマ区切り、ドライラン確認後に指定）",
  "utilities.channel-access.description": "ユーザー個別のチャンネル許可をロールに置き換える",
  "utilities.channel-access.scan.description": "ロールではなくユーザー個別でアクセスを許可しているチャンネルを一覧表示",

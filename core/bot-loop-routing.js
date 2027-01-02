@@ -23,6 +23,7 @@ import { privateValue } from './private-values.js';
 export const LOOP_ROUTING = {
     // ---------------------------------------------------------------- jobs/
     'jobs/announcement-scheduler.js': ['bridge', 'the default manager posts every due row through getClientForGuild; a worker builds managers on demand for /manage announce'],
+    'core/orientation-manager.js': ['bridge', 'reads only the ids of our bots (allClientValues) to know a guide as ours; the post itself is made by the client that joined or owns the guild'],
     'jobs/auto-meme-scheduler.js': ['bridge', 'a manager per bot, moved bots added per tick from allClientEntries'],
     'jobs/backup-scheduler.js': ['bridge', 'automatic snapshots of every guild of every bot (REST client snapshot has channels, roles, overwrites)'],
     'jobs/birthday-scheduler.js': ['bridge', 'birthday posts + roles for every bot through allClientEntries'],

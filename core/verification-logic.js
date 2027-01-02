@@ -14,6 +14,7 @@
  * tests can pin it exactly (tests/verify-prune.test.js).
  */
 import crypto from 'node:crypto';
+import { parseRoleList, MAX_BYPASS_ROLES } from './auto-prune-logic.js';
 
 export const MODES = ['button', 'captcha'];
 export const FAIL_ACTIONS = ['none', 'timeout', 'kick', 'ban'];
@@ -25,6 +26,8 @@ export const LIMITS = Object.freeze({
     timeoutMinutes: [1, 40320],
     unverifiedKickDays: [0, 365],
 });
+/** Most roles on the "cannot verify" list: the same as the bypass roles on the same page. */
+export const MAX_HELD_ROLES = MAX_BYPASS_ROLES;
 export const DEFAULTS = Object.freeze({
     mode: 'button', attempts: 3, windowMinutes: 5, failAction: 'kick', timeoutMinutes: 60, failDm: true,
 });
@@ -67,6 +70,8 @@ export function normaliseConfig(row) {
         panelTitle: row.panel_title || null,
         panelText: row.panel_text || null,
         unverifiedKickDays: clampInt(row.unverified_kick_days, LIMITS.unverifiedKickDays, 0),
+        // Roles whose holders cannot verify (migration 797). A row from before the column has none.
+        heldRoleIds: parseRoleList(row.held_role_ids),
         wizard,
         wizardAt: row.wizard_at || null,
     };
@@ -120,7 +125,55 @@ export function validateSettings(input = {}) {
         if (text.length > max) errors.push(`The panel ${key === 'panelTitle' ? 'title' : 'text'} is limited to ${max.toLocaleString('en-US')} characters.`);
         else patch[col] = text || null;
     }
+    if (input.heldRoleIds !== undefined) {
+        if (!Array.isArray(input.heldRoleIds)) errors.push('The roles that cannot verify must be a list.');
+        else {
+            const list = parseRoleList(input.heldRoleIds);
+            if (list.length > MAX_HELD_ROLES) errors.push(`Up to ${MAX_HELD_ROLES} roles that cannot verify.`);
+            else patch.held_role_ids = list.length ? JSON.stringify(list) : null;
+        }
+    }
     return { patch, errors };
+}
+
+// ── roles that cannot verify ─────────────────────────────────────────────────
+
+/**
+ * The role that keeps a member from verifying, or null. A role that was deleted does not count, and neither does
+ * @everyone, the verified role or the unverified role, however they got on the list: with one of those nobody could verify.
+ * @param {string[]} memberRoleIds
+ * @param {{ heldRoleIds?: string[], verifiedRoleId?: string|null, unverifiedRoleId?: string|null }|null} cfg
+ * @param {{ everyoneId?: string|null, exists?: (id: string) => boolean }} [server]
+ */
+export function heldRoleOf(memberRoleIds, cfg, { everyoneId = null, exists = () => true } = {}) {
+    if (!cfg?.heldRoleIds?.length) return null;
+    const has = new Set((memberRoleIds || []).map(String));
+    return cfg.heldRoleIds.find(id => has.has(id) && id !== everyoneId && id !== cfg.verifiedRoleId
+        && id !== cfg.unverifiedRoleId && exists(id)) ?? null;
+}
+
+/**
+ * A "cannot verify" list from the page, checked against the server as it is now. A role that no longer exists is left
+ * out without a word; @everyone, a role a bot or an integration owns, the verified role and the unverified role are errors.
+ * @param {unknown} ids
+ * @param {{ everyoneId: string, verifiedRoleId?: string|null, unverifiedRoleId?: string|null,
+ *           roles: { get(id: string): { name?: string, managed?: boolean }|undefined } }} server
+ * @returns {{ list: string[], errors: string[] }}
+ */
+export function checkHeldRoles(ids, { everyoneId, verifiedRoleId = null, unverifiedRoleId = null, roles }) {
+    const list = [];
+    const errors = [];
+    for (const id of parseRoleList(Array.isArray(ids) ? ids : [])) {
+        if (id === String(everyoneId)) { errors.push('@everyone cannot be on the list of roles that cannot verify: nobody could verify then.'); continue; }
+        const role = roles.get(id);
+        if (!role) continue;
+        if (role.managed) errors.push(`@${role.name} belongs to a bot or an integration, so it cannot be on the list of roles that cannot verify.`);
+        else if (id === verifiedRoleId) errors.push('The verified role cannot be on the list of roles that cannot verify.');
+        else if (id === unverifiedRoleId) errors.push('The unverified role cannot be on the list of roles that cannot verify: every new member has it.');
+        else list.push(id);
+    }
+    if (list.length > MAX_HELD_ROLES) errors.push(`Up to ${MAX_HELD_ROLES} roles that cannot verify.`);
+    return { list, errors };
 }
 
 // ── CAPTCHA ──────────────────────────────────────────────────────────────────
@@ -451,7 +504,7 @@ export function mergeSnapshot(previous, next) {
 export const VERIFY_EVENT_LABEL = Object.freeze({
     verify_passed: 'Verified', verify_wrong: 'Wrong code', verify_failed: 'Failed (too many wrong codes)',
     verify_expired: 'Timed out', verify_kicked: 'Kicked', verify_banned: 'Banned', verify_timedout: 'Timed out (Discord timeout)',
-    verify_held: 'Held (exempt or paused)', prune_kicked: 'Auto-pruned', prune_logged: 'Auto-prune (log only)',
+    verify_held: 'Held (exempt or paused)', verify_role_held: 'Not verified: has a role that cannot verify', prune_kicked: 'Auto-pruned', prune_logged: 'Auto-prune (log only)',
     prune_held: 'Auto-prune held (exempt or paused)', failed: 'Could not act',
     // Inactivity prune (core/inactivity-prune.js).
     prune_inactive_kicked: 'Removed for inactivity', prune_inactive_warned: 'Warned: inactive',
@@ -473,6 +526,7 @@ export function summariseStats(rows = []) {
         banned: n.verify_banned || 0,
         timeouts: n.verify_timedout || 0,
         held: n.verify_held || 0,
+        roleHeld: n.verify_role_held || 0,
         pruned: n.prune_kicked || 0,
         pruneLogged: n.prune_logged || 0,
         pruneHeld: n.prune_held || 0,
@@ -487,8 +541,8 @@ export function summariseStats(rows = []) {
 }
 
 export default {
-    MODES, FAIL_ACTIONS, LOCK_STRATEGIES, CODE_LENGTH, LIMITS, DEFAULTS, CODE_TTL_MS, MAX_REFRESHES,
-    normaliseConfig, windowApplies, validateSettings, generateCode, cleanAnswer, answerMatches, newChallenge,
+    MODES, FAIL_ACTIONS, LOCK_STRATEGIES, CODE_LENGTH, LIMITS, DEFAULTS, CODE_TTL_MS, MAX_REFRESHES, MAX_HELD_ROLES,
+    normaliseConfig, windowApplies, validateSettings, heldRoleOf, checkHeldRoles, generateCode, cleanAnswer, answerMatches, newChallenge,
     challengeExpired, pressKey, refreshChallenge, canRefresh, entryDisplay, judgeAttempt, windowDeadline,
     windowExpired, secondsUntil, buildCaptchaSvg, everyoneCanView, withView, buildLockPlan, undoEdit,
     snapshotRecord, mergeSnapshot, bitsOut, summariseStats, VERIFY_EVENT_LABEL, VIEW_CHANNEL, channelSlug, normaliseWizardOptions,

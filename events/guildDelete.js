@@ -10,6 +10,9 @@ export default {
     const guildName = guild.name || 'Unknown';
     logger.warn(`[GuildDelete] Removed from guild: ${guildName} (${guild.id})`);
 
+    // A custom bot's row in guild_bot_mapping stays when it leaves, on purpose (core/custom-bot-mapping.js): the
+    // bot is only started when it has a row, so a bot that is removed and invited again comes back by itself.
+
     // One bot leaving is not the server being left: another of ours may still serve it
     // (e.g. the main bot leaving after a custom-bot takeover). See core/guild-presence.js.
     if (servedByAnotherClient(global.botManager, guild.id, guild.client)) {
@@ -28,7 +31,10 @@ export default {
         [guild.id]
       );
       priorRow = row || null;
-    } catch { /* snapshot is best-effort — the DM still sends with whatever the live guild has */ }
+    } catch (error) {
+      // The notice still goes out, with what the live server object has.
+      logger.debug(`[GuildDelete] ${guild.id}: the last known details could not be read: ${error.message}`);
+    }
 
     try {
       // Mark loss via left_at; preserve last_seen so we keep the

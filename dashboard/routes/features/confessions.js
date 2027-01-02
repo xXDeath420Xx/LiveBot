@@ -2,7 +2,8 @@ import express from 'express';
 import { PermissionFlagsBits } from 'discord.js';
 import pool from '../../../utils/db.js';
 import logger from '../../../utils/logger.js';
-import { decideConfession } from '../../../core/confession-review.js';
+import { decideConfession, readWarning, reviewerRoleIds, usableReviewerRoles, REVIEWER_ROLES_MAX, WARNING_MAX } from '../../../core/confession-review.js';
+import { blockedWordIn } from '../../../core/word-filter.js';
 
 const router = express.Router();
 
@@ -30,6 +31,38 @@ export async function isServerAdmin(req, guildId) {
   if (guild.ownerId === req.user.id) return true;
   const member = await guild.members.fetch(req.user.id).catch(() => null);
   return !!member?.permissions?.has(PermissionFlagsBits.Administrator);
+}
+
+const liveGuild = (req, guildId) => req.guildObject || global.botManager?.getClientForGuild?.(guildId)?.guilds.cache.get(guildId) || null;
+
+/*
+ * Reviewer roles (confession_config.reviewer_role_ids, migration 796): their members may approve and reject from the card in the
+ * review channel. They get nothing on the dashboard: not this page, not its settings, not the sender. Saved as a JSON list.
+ */
+
+/** For the page: the saved roles, how many of them are gone from the server, and which cannot see the review channel. */
+function reviewerRolesFor(guild, config) {
+  const ids = reviewerRoleIds(config);
+  if (!guild) return { ids, removed: 0, cannotSee: [] };
+  const usable = usableReviewerRoles(guild, ids);
+  const review = config?.require_approval && config.mod_channel_id ? guild.channels.cache.get(config.mod_channel_id) : null;
+  const cannotSee = review?.permissionsFor
+    ? usable.map(id => guild.roles.cache.get(id)).filter(role => !review.permissionsFor(role)?.has(PermissionFlagsBits.ViewChannel)).map(role => role.name)
+    : [];
+  return { ids: usable, removed: ids.length - usable.length, cannotSee };
+}
+
+/** What the page sent as reviewer roles: { ids } to save, or { status, error }. A role that is gone is left out without a word. */
+export function pickReviewerRoles(guild, guildId, sent) {
+  if (!Array.isArray(sent)) return { status: 400, error: 'Choose the reviewer roles from the list.' };
+  const ids = [...new Set(sent.map(String))];
+  if (ids.length > REVIEWER_ROLES_MAX || ids.some(id => !/^\d{17,20}$/.test(id))) return { status: 400, error: `Choose up to ${REVIEWER_ROLES_MAX} reviewer roles.` };
+  if (ids.includes(String(guildId))) return { status: 400, error: '@everyone cannot be a reviewer role: every member would decide on confessions.' };
+  if (!ids.length) return { ids };
+  if (!guild) return { status: 503, error: 'The bot is not connected to this server right now, so the reviewer roles could not be checked. Nothing was saved.' };
+  const managed = ids.map(id => guild.roles.cache.get(id)).find(role => role?.managed);
+  if (managed) return { status: 400, error: `@${managed.name} belongs to a bot or an integration and cannot be a reviewer role.` };
+  return { ids: ids.filter(id => guild.roles.cache.has(id)) };
 }
 
 /** Confession rows for the page, with sender_available (never the sender) when the table exists. */
@@ -79,6 +112,8 @@ router.get('/manage/:guildId/confessions', async (req, res) => {
       },
       pendingConfessions,
       recentConfessions,
+      reviewerRoles: reviewerRolesFor(liveGuild(req, guildId), config),
+      warningMax: WARNING_MAX,
       canRevealSender: await isServerAdmin(req, guildId),
       senderDays: SENDER_DAYS
     });
@@ -108,33 +143,62 @@ router.post('/manage/:guildId/confessions/config', async (req, res) => {
       // Minutes between one member's confessions; 0 turns the wait off. At most a day.
       cooldown_minutes: v => (v === null || v === '' ? null : Math.min(Math.max(Math.round(Number(v)) || 0, 0), 1440))
     };
+    if (body.reviewer_role_ids !== undefined) {
+      const picked = pickReviewerRoles(liveGuild(req, guildId), guildId, body.reviewer_role_ids);
+      if (picked.error) return res.status(picked.status).json({ error: picked.error });
+      normalizers.reviewer_role_ids = () => (picked.ids.length ? JSON.stringify(picked.ids) : null);
+    }
     const columns = Object.keys(normalizers).filter(k => body[k] !== undefined);
     if (!columns.length) {
       return res.status(400).json({ error: 'No settings provided' });
     }
 
-    await pool.execute(
-      `INSERT INTO confession_config (guild_id, ${columns.join(', ')})
-       VALUES (?, ${columns.map(() => '?').join(', ')})
-       ON DUPLICATE KEY UPDATE ${columns.map(c => `${c} = VALUES(${c})`).join(', ')}`,
-      [guildId, ...columns.map(c => normalizers[c](body[c]))]
+    const save = (cols) => pool.execute(
+      `INSERT INTO confession_config (guild_id, ${cols.join(', ')})
+       VALUES (?, ${cols.map(() => '?').join(', ')})
+       ON DUPLICATE KEY UPDATE ${cols.map(c => `${c} = VALUES(${c})`).join(', ')}`,
+      [guildId, ...cols.map(c => normalizers[c](body[c]))]
     );
+    let reviewerRolesSaved = true;
+    try {
+      await save(columns);
+    } catch (error) {
+      // A database from before migration 796 has no reviewer roles yet: the rest of the page is saved as it always was.
+      const rest = columns.filter(c => c !== 'reviewer_role_ids');
+      if (error?.code !== 'ER_BAD_FIELD_ERROR' || rest.length === columns.length) throw error;
+      if (rest.length) await save(rest);
+      reviewerRolesSaved = false;
+    }
     // /confess appears in this server once confessions are on, and goes when they are off.
     import('../../../core/guild-shortcuts.js').then(m => m.refreshSoon(guildId)).catch(() => {});
 
-    res.json({ success: true });
+    res.json(reviewerRolesSaved ? { success: true } : { success: true, reviewerRolesSaved: false });
   } catch (error) {
     logger.error('[Dashboard] Error updating confession settings', { error: error.message });
     res.status(500).json({ error: 'Failed to update settings' });
   }
 });
 
-/** Approve posts it in the confession channel; the buttons on the card in the review channel do the same. */
+/**
+ * Approve posts it in the confession channel; the buttons on the card in the review channel do the same. Approve takes
+ * { warning } for "Approve with warning": the post then shows that line and hides the text. The warning is read by members, so it
+ * passes the server's filtered words, as it does from the card (server admins are left out of that filter, as in the chat).
+ */
 async function decide(req, res, decision) {
   const { guildId, confessionId } = req.params;
   try {
+    let warning = null;
+    const sent = decision === 'approve' ? req.body?.warning : undefined;
+    if (sent !== undefined && sent !== null) {
+      const read = readWarning(sent);
+      if (read.error) return res.status(400).json({ error: read.error });
+      if (!(await isServerAdmin(req, guildId)) && await blockedWordIn(guildId, read.warning).catch(() => null)) {
+        return res.status(400).json({ error: 'That warning has a word this server does not allow. Choose another one.' });
+      }
+      warning = read.warning;
+    }
     const guild = global.botManager?.getClientForGuild?.(guildId)?.guilds.cache.get(guildId) ?? null;
-    const result = await decideConfession({ guild, guildId, confessionId, decision });
+    const result = await decideConfession({ guild, guildId, confessionId, decision, warning });
     if (!result.ok) return res.status(result.status).json({ error: result.error });
     res.json({ success: true });
   } catch (error) {

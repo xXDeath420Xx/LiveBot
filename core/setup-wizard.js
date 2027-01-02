@@ -65,8 +65,13 @@ import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { REGISTRY, catalogFor } from './feature-flags.js';
 import { themeColor } from './guild-theme.js';
-import { basicsPlan, needsText } from './basics.js';
+import { basicsPlan, needsText, missingForBasic } from './basics.js';
 import { refuseSwitchOn } from './given-roles.js';
+import { isSetUp, readSetUp } from './feature-setup.js';
+import { permissionName } from './bot-permissions.js';
+import configCache from '../utils/configCache.js';
+import { setUpWhere } from './takeover-manager.js';
+import { PermissionFlagsBits as P } from 'discord.js';
 
 // ---------------------------------------------------------------------------
 // Enable actions, keyed by REGISTRY key.
@@ -228,6 +233,71 @@ export const PRESETS = {
     },
 };
 
+/**
+ * The three protections a preset switches on without asking, by their names in the one table of what is set
+ * up (core/feature-setup.js) and in the basics (core/basics.js).
+ *
+ * The wizard read "is it on" from the feature registry, and the basics from the switch the security grid
+ * reads. They disagreed for raid detection (the registry also counted the automatic lockdown), so one screen
+ * of /setup said "already on" where the next offered to switch it on. And a preset switched all three on
+ * whether or not the bot could carry them out; the basics leave one off and name the permission.
+ */
+export const PROTECTIONS = Object.freeze({
+    anti_nuke: { setup: 'anti_nuke', basic: 'antiNuke' },
+    anti_raid: { setup: 'raid', basic: 'raid' },
+    phishing: { setup: 'phishing', basic: 'phishing' },
+});
+
+/** What is on in this server: the registry's reading, and for the three protections the basics' own. */
+export async function whatIsOn(guildId) {
+    const catalog = await catalogFor(guildId);
+    const own = new Map(await Promise.all(Object.entries(PROTECTIONS).map(async ([key, p]) => [key, await isSetUp(p.setup, guildId)])));
+    const isOn = (key) => (typeof own.get(key) === 'boolean' ? own.get(key) : !!catalog.find((c) => c.key === key)?.active);
+    return { catalog, isOn };
+}
+
+/**
+ * Why one of the three protections cannot be switched on here, as a sentence, or null. The same permissions
+ * and the same words as the basics. Without the server object the permissions cannot be read: that is a
+ * refusal too, never a yes.
+ */
+export async function refuseProtection(guild, featureKey) {
+    const p = PROTECTIONS[featureKey];
+    if (!p) return null;
+    if (!guild?.members) return 'The bot\'s permissions in this server could not be read. Try again in a moment.';
+    const missing = await missingForBasic(guild, p.basic);
+    return missing.length ? `It stays off. ${needsText(missing)}` : null;
+}
+
+/** What the bot needs in a channel before a feature is pointed at it. */
+const WRITE_PERMS = ['ViewChannel', 'SendMessages'];
+
+/**
+ * Why a feature cannot be pointed at this channel, or null. /setup took any channel, and the feature then
+ * posted nothing there without a word.
+ */
+export function refuseChannel(guild, channelId) {
+    const channel = guild?.channels?.cache?.get(String(channelId ?? ''));
+    if (!channel) return 'That channel could not be found. Pick another one.';
+    const me = guild.members?.me;
+    const can = me ? channel.permissionsFor(me) : null;
+    if (!can) return null;   // not readable from here: the choice is taken, as before
+    const missing = WRITE_PERMS.filter((name) => !can.has(P[name])).map((name) => permissionName(name));
+    if (!missing.length) return null;
+    return `The bot cannot write in #${channel.name}: it is missing ${missing.join(' and ')} there. Allow it that in the channel's permissions, or pick another channel. Nothing was changed.`;
+}
+
+/**
+ * Where a feature that /setup cannot switch on itself is set up: its page by the name the menu shows, and its
+ * command. The same words as the plan of "Replace other bots" uses (setUpWhere, core/takeover-manager.js).
+ */
+export function dashboardPlace(featureKey) {
+    const f = featureByKey(featureKey);
+    const name = f?.name || featureKey;
+    if (!f?.page && !f?.command) return `${name}: set it up on its page of the dashboard`;
+    return `${name}: ${setUpWhere({ page: f.page, replacement: f.command ?? '', label: name })}`;
+}
+
 /** Registry features this wizard can enable in one click. */
 export function setupableFeatures() {
     return REGISTRY.filter((f) => ACTIONS[f.key]);
@@ -246,10 +316,9 @@ const featureByKey = (key) => REGISTRY.find((f) => f.key === key) || null;
  * admin re-running /setup wants to see where they got to, not be greeted.
  */
 export async function renderHome(guildId, guildName = 'this server') {
-    const catalog = await catalogFor(guildId);
-    const isOn = (key) => catalog.find((c) => c.key === key)?.active;
+    const { catalog, isOn } = await whatIsOn(guildId);
 
-    const active = catalog.filter((f) => f.active);
+    const active = catalog.filter((f) => isOn(f.key));
     const setupable = setupableFeatures();
     const oneClickAway = setupable.filter((f) => !isOn(f.key));
 
@@ -306,14 +375,20 @@ export async function renderHome(guildId, guildName = 'this server') {
  * Split by whether the wizard can enable it unattended, so the preview never
  * promises something the button won't deliver.
  */
-export async function renderPreset(guildId, presetKey) {
+export async function renderPreset(guildId, presetKey, guild = null) {
     const preset = PRESETS[presetKey];
     if (!preset) return renderHome(guildId);
 
-    const catalog = await catalogFor(guildId);
-    const isOn = (k) => catalog.find((c) => c.key === k)?.active;
+    const { isOn } = await whatIsOn(guildId);
 
-    const wouldEnable = preset.features.filter((k) => ACTIONS[k]?.input === 'none' && !isOn(k));
+    // What the bot could not carry out stays off, and is said here, before the button is pressed.
+    const blocked = new Map();
+    for (const k of preset.features) {
+        if (ACTIONS[k]?.input !== 'none' || isOn(k)) continue;
+        const no = await refuseProtection(guild, k);
+        if (no) blocked.set(k, no);
+    }
+    const wouldEnable = preset.features.filter((k) => ACTIONS[k]?.input === 'none' && !isOn(k) && !blocked.has(k));
     const needsInput = preset.features.filter((k) => ACTIONS[k] && ACTIONS[k].input !== 'none' && !isOn(k));
     const already = preset.features.filter((k) => isOn(k));
     const manual = preset.features.filter((k) => !ACTIONS[k] && !isOn(k));
@@ -328,7 +403,9 @@ export async function renderPreset(guildId, presetKey) {
     if (wouldEnable.length) embed.addFields({ name: `✅ Apply turns these on now (${wouldEnable.length})`, value: names(wouldEnable) });
     if (needsInput.length) embed.addFields({ name: `📝 Need a channel or role from you (${needsInput.length})`, value: names(needsInput) });
     if (already.length) embed.addFields({ name: `✔️ Already on (${already.length})`, value: names(already) });
-    if (manual.length) embed.addFields({ name: `🔧 Set up on the dashboard (${manual.length})`, value: names(manual) });
+    if (blocked.size) embed.addFields({ name: `Stays off for now (${blocked.size})`, value: clip([...blocked].map(([k, why]) => `${featureByKey(k)?.name || k}: ${why}`)) });
+    // Named with the place: a list of names alone left the reader to find each page.
+    if (manual.length) embed.addFields({ name: `🔧 Set up on the dashboard (${manual.length})`, value: clip(manual.map(dashboardPlace)) });
 
     embed.setFooter({ text: 'Apply only switches on what needs no input. The rest stay for you.' });
 
@@ -390,10 +467,12 @@ export function renderBasicsDone(guild, out) {
     return { embeds: [embed], components: [new ActionRowBuilder().addComponents(backHome())] };
 }
 
+/** The wizard's features whose channel the one table knows (core/feature-setup.js), for the picker's start value. */
+const STORED_CHANNEL = Object.freeze({ welcome: 'welcome', logging: 'server_log', suggestions: 'suggestions', starboard: 'starboard', qotd: 'qotd', confessions: 'confessions' });
+
 /** One category. A select rather than a button grid, so it scales past 5 features. */
 export async function renderCategory(guildId, category) {
-    const catalog = await catalogFor(guildId);
-    const isOn = (key) => catalog.find((c) => c.key === key)?.active;
+    const { isOn } = await whatIsOn(guildId);
     const features = setupableFeatures().filter((f) => f.category === category);
 
     if (!features.length) return renderHome(guildId);
@@ -426,13 +505,16 @@ export async function renderCategory(guildId, category) {
 }
 
 /** The control for one feature — channel picker, role picker, or a button. */
-export async function renderFeature(guildId, featureKey) {
+export async function renderFeature(guildId, featureKey, chosen = {}) {
     const feature = featureByKey(featureKey);
     const action = ACTIONS[featureKey];
     if (!feature || !action) return renderHome(guildId);
 
-    const catalog = await catalogFor(guildId);
-    const on = catalog.find((c) => c.key === featureKey)?.active;
+    const on = (await whatIsOn(guildId)).isOn(featureKey);
+    // The channel or role in the picker: the one just chosen, else the one the feature has. A message that is
+    // drawn again starts its pickers empty, which read as "nothing is chosen".
+    const channelNow = chosen.channelId ?? (STORED_CHANNEL[featureKey] ? (await readSetUp(STORED_CHANNEL[featureKey], guildId, { limit: 1 })).channels[0] : null) ?? null;
+    const snowflake = (v) => (/^\d{15,21}$/.test(String(v ?? '')) ? String(v) : null);
 
     const embed = new EmbedBuilder()
         .setColor(themeColor(guildId, on ? 'success' : 'primary'))
@@ -446,20 +528,20 @@ export async function renderFeature(guildId, featureKey) {
     const rows = [];
 
     if (action.input === 'channel' || action.input === 'channel_optional') {
-        rows.push(new ActionRowBuilder().addComponents(
-            new ChannelSelectMenuBuilder()
-                .setCustomId(`setup_chan_${featureKey}`)
-                .setPlaceholder(action.input === 'channel_optional' ? 'Pick a channel (optional)…' : 'Pick a channel to turn this on…')
-                .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)
-                .setMinValues(1).setMaxValues(1)
-        ));
+        const menu = new ChannelSelectMenuBuilder()
+            .setCustomId(`setup_chan_${featureKey}`)
+            .setPlaceholder(action.input === 'channel_optional' ? 'Pick a channel (optional)…' : 'Pick a channel to turn this on…')
+            .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)
+            .setMinValues(1).setMaxValues(1);
+        if (snowflake(channelNow)) menu.setDefaultChannels(snowflake(channelNow));
+        rows.push(new ActionRowBuilder().addComponents(menu));
     } else if (action.input === 'role') {
-        rows.push(new ActionRowBuilder().addComponents(
-            new RoleSelectMenuBuilder()
-                .setCustomId(`setup_role_${featureKey}`)
-                .setPlaceholder('Pick the role to grant…')
-                .setMinValues(1).setMaxValues(1)
-        ));
+        const menu = new RoleSelectMenuBuilder()
+            .setCustomId(`setup_role_${featureKey}`)
+            .setPlaceholder('Pick the role to grant…')
+            .setMinValues(1).setMaxValues(1);
+        if (snowflake(chosen.roleId)) menu.setDefaultRoles(snowflake(chosen.roleId));
+        rows.push(new ActionRowBuilder().addComponents(menu));
     }
 
     const buttons = [];
@@ -484,6 +566,9 @@ export async function applyFeature(guildId, featureKey, opts = {}) {
     const action = ACTIONS[featureKey];
     if (!action) throw new Error(`No setup action for "${featureKey}"`);
     await action.run(guildId, opts);
+    // The features read their settings through the config cache: without this the switch showed as on here
+    // and the feature went on with the old settings until the cache ran out.
+    configCache.invalidateGuild(String(guildId));
     logger.info(`[setup] enabled ${featureKey}`, { guildId, ...opts });
 }
 
@@ -501,8 +586,7 @@ export async function applyPreset(guildId, presetKey, by) {
     const preset = PRESETS[presetKey];
     if (!preset) return { enabled: [], failed: [] };
 
-    const catalog = await catalogFor(guildId);
-    const isOn = (k) => catalog.find((c) => c.key === k)?.active;
+    const { isOn } = await whatIsOn(guildId);
 
     const enabled = [];
     const failed = [];
@@ -510,17 +594,22 @@ export async function applyPreset(guildId, presetKey, by) {
     for (const key of preset.features) {
         if (ACTIONS[key]?.input !== 'none' || isOn(key)) continue;
         try {
+            // A protection the bot cannot carry out stays off, with the permission named (as the basics do).
+            const cannot = await refuseProtection(by?.guild, key);
+            if (cannot) { failed.push(`${featureByKey(key)?.name || key}: ${cannot}`); continue; }
             // Switching it on gives the roles it has stored again: `by` ({ guild, guildId, userId }) is asked about them (core/given-roles.js).
             const no = await refuseSwitchOn({ guildId, ...by }, key);
             if (no) { failed.push(`${featureByKey(key)?.name || key}: ${no}`); continue; }
             await ACTIONS[key].run(guildId, {});
             enabled.push(featureByKey(key)?.name || key);
         } catch (error) {
-            failed.push(`${featureByKey(key)?.name || key}: ${error.message}`);
+            // The error itself goes to the log; a database message is nothing a person can act on.
+            failed.push(`${featureByKey(key)?.name || key}: could not be switched on. Press the button again, and if it fails again, turn it on from its page on the dashboard`);
             logger.error(`[setup] preset enable failed for ${key}`, { guildId, error: error.message });
         }
     }
 
+    if (enabled.length) configCache.invalidateGuild(String(guildId));
     return { enabled, failed };
 }
 
@@ -534,7 +623,9 @@ export async function renderApplied(guildId, presetKey, result) {
         .setDescription(
             result.enabled.length
                 ? `Turned on **${result.enabled.length}** feature${result.enabled.length === 1 ? '' : 's'}.`
-                : 'Nothing needed turning on — it was already running.'
+                // "Already running" is only true when nothing failed either.
+                : result.failed.length ? 'Nothing was turned on.'
+                    : 'Nothing needed turning on — it was already running.'
         );
 
     if (result.enabled.length) embed.addFields({ name: 'Enabled', value: clip(result.enabled) });
@@ -545,7 +636,12 @@ export async function renderApplied(guildId, presetKey, result) {
         embed.addFields({ name: `⚠️ Could not enable (${result.failed.length})`, value: clip(result.failed) });
     }
 
-    const stillNeeded = (preset?.features || []).filter((k) => ACTIONS[k] && ACTIONS[k].input !== 'none');
+    // Only what is not running yet: a feature that already has its channel or role was listed here as still needing one.
+    const { isOn: running } = await whatIsOn(guildId).catch((error) => {
+        logger.warn('[setup] could not read what is already on for the result screen', { guildId, error: error.message });
+        return { isOn: () => false };
+    });
+    const stillNeeded = (preset?.features || []).filter((k) => ACTIONS[k] && ACTIONS[k].input !== 'none' && !running(k));
     if (stillNeeded.length) {
         embed.addFields({
             name: 'Still needs a channel or role from you',
@@ -581,5 +677,5 @@ function clip(items, max = 1000) {
 export default {
     renderHome, renderPreset, renderBasics, renderBasicsDone, renderCategory, renderFeature,
     applyFeature, applyPreset, renderApplied,
-    PRESETS, setupableFeatures,
+    PRESETS, PROTECTIONS, setupableFeatures, whatIsOn, refuseProtection, refuseChannel, dashboardPlace,
 };

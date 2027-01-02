@@ -25,7 +25,7 @@ import {
 // warning and then kicked by the inactivity pruner was not caught by a safety protection and
 // shouldn't ping the join log's Risk field on their next join.
 const NOT_A_HIT = ['allowed_approved', 'allowed_pending', 'verify_passed', 'name_logged', 'avatar_logged',
-    'rejoin_observed', 'spammer_observed', 'prune_logged', 'prune_held', 'verify_held',
+    'rejoin_observed', 'spammer_observed', 'prune_logged', 'prune_held', 'verify_held', 'verify_role_held',
     'prune_inactive_warned', 'prune_inactive_kicked'];
 
 export async function getSettings(guildId) {

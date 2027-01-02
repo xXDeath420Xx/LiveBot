@@ -31,6 +31,7 @@ import { pictureBanOn } from './message-threat-logic.js';
 import { alertChannel, namedLogChannel } from './protection-alert.js';
 import { PROTECTION_GRID } from './security-overview-logic.js';
 import { enable, findCategory } from './takeover-catalogue.js';
+import { rowIsOn, tableOf } from './feature-setup.js';
 
 const listed = (words) => (words.length > 1 ? `${words.slice(0, -1).join(', ')} and ${words.at(-1)}` : words.join(''));
 const many = (n, one, more = `${one}s`) => `${n} ${n === 1 ? one : more}`;
@@ -41,13 +42,13 @@ const many = (n, one, more = `${one}s`) => `${n} ${n === 1 ? one : more}`;
  */
 export const BASICS = Object.freeze([
     {
-        key: 'raid', table: 'raid_detection_config', perms: PROTECTION_PERMS.raid,
+        key: 'raid', setup: 'raid', perms: PROTECTION_PERMS.raid,
         fresh: { join_threshold: 10, join_timeframe_seconds: 30, new_account_age_hours: 24, new_account_ratio: 0.7 },
         mild: { action: 'alert', purge_messages: 0 },
         does: (c) => `When ${c.join_threshold} people join within ${c.join_timeframe_seconds} seconds and at least ${Math.round(c.new_account_ratio * 100)}% of the accounts are less than ${c.new_account_age_hours} hours old, your moderators get an alert with buttons to kick or ban them. The bot removes nobody by itself.`,
     },
     {
-        key: 'antiNuke', table: 'anti_nuke_config', perms: PROTECTION_PERMS.antiNuke.strip,
+        key: 'antiNuke', setup: 'anti_nuke', perms: PROTECTION_PERMS.antiNuke.strip,
         // Ten of the same within five minutes: a stolen account is there in seconds, a moderator cleaning up after a raid is not. The
         // page starts at three, which is three bans by hand. Messages stay at the page's 100: they are counted one by one.
         fresh: { max_channel_deletes: 10, max_role_deletes: 10, max_kick_bans: 10, max_webhook_creates: 10 },
@@ -64,7 +65,7 @@ export const BASICS = Object.freeze([
         },
     },
     {
-        key: 'phishing', table: 'phishing_config', perms: PROTECTION_PERMS.phishing,
+        key: 'phishing', setup: 'phishing', perms: PROTECTION_PERMS.phishing,
         mild: { action: 'delete' },
         does: () => 'Messages with a link to a known scam site are deleted and your moderators are told. The sender is not punished.',
         // The picture rule bans whatever the action for links is (core/image-blocklist.js).
@@ -74,11 +75,12 @@ export const BASICS = Object.freeze([
         } : null),
     },
     {
-        key: 'selfbot', table: 'selfbot_detection_config', perms: PROTECTION_PERMS.selfbot,
+        key: 'selfbot', setup: 'selfbot', perms: PROTECTION_PERMS.selfbot,
         mild: { action: 'alert', purge_messages: 0 },
         does: () => 'When an account writes faster than a person can, your moderators get an alert with buttons to kick or ban it. The bot removes nobody by itself.',
     },
-].map((b) => { const { label, page } = PROTECTION_GRID.find((g) => g.key === b.key); return Object.freeze({ ...b, label, page }); }));
+// `setup` names its entry in the one table (core/feature-setup.js): the table it is kept in and the column that says it is on.
+].map((b) => { const { label, page } = PROTECTION_GRID.find((g) => g.key === b.key); return Object.freeze({ ...b, table: tableOf(b.setup), label, page }); }));
 
 /** "raid detection, anti-nuke and phishing links" */
 export const namesOf = (list) => listed(list.map((b) => b.label.toLowerCase()));
@@ -89,11 +91,12 @@ const rowsOf = async (guildId) => new Map(await Promise.all(BASICS.map(async (b)
     const [rows] = await pool.execute(`SELECT * FROM ${b.table} WHERE guild_id = ?`, [guildId]);
     return [b.key, rows[0] || null];
 })));
-const isOn = (row) => !!Number(row?.enabled);
+const isOn = (b, row) => rowIsOn(b.setup, row);
 /** The starting limits this server has no value for: all of them when it never used the protection. */
 const startAt = (b, row) => Object.fromEntries(Object.entries(b.fresh || {}).filter(([col]) => row?.[col] == null));
 
 async function botIn(guild) {
+    // silent: not known is treated as not there, and that stops the work with nothing changed.
     const me = guild.members.me ?? await guild.members.fetchMe?.().catch(() => null);
     if (!me) throw new Error('the bot is not in this server right now');
     return me;
@@ -101,7 +104,31 @@ async function botIn(guild) {
 /** Roles with powerful permissions that sit above the bot's own: Discord does not let it take those away. */
 const outOfReach = (guild, me) => [...guild.roles.cache.values()].filter((r) => r.id !== guild.id && !r.managed && r.position >= me.roles.highest.position && dangerousIn(r.permissions.bitfield).length)
     .sort((a, b) => b.position - a.position);
-const missingFor = (b, me) => b.perms.filter((name) => !me.permissions.has(P[name])).map((name) => permissionName(name));
+/**
+ * Permissions that a channel can give or take on its own. The rest (kick, ban, manage roles, the audit log,
+ * timeouts) are the server's to give and are read from the bot's roles.
+ */
+const CHANNEL_BOUND = new Set(['ManageMessages']);
+/** Does the bot have it in any text channel it can see, as that channel's own permissions leave it. */
+const inSomeChannel = (guild, me, name) => [...(guild?.channels?.cache?.values?.() ?? [])].some((c) => {
+    if (c.type !== ChannelType.GuildText) return false;
+    const eff = c.permissionsFor?.(me);
+    return !!eff?.has(P.ViewChannel) && eff.has(P[name]);
+});
+/**
+ * What the bot lacks for one of the four. A server-wide permission is read from its roles. One that is bound
+ * to channels counts as there when the roles give it, or when a channel gives it where the roles do not: the
+ * rule then works in the channels that allow it, which is how such a server is set up on purpose.
+ */
+const missingFor = (b, me, guild) => b.perms
+    .filter((name) => !me.permissions.has(P[name]) && !(CHANNEL_BOUND.has(name) && inSomeChannel(guild, me, name)))
+    .map((name) => permissionName(name));
+
+/** The Discord permissions the bot lacks for one of the four (by its key here): [] when it has them all. */
+export async function missingForBasic(guild, key) {
+    const b = BASICS.find((x) => x.key === key);
+    return b ? missingFor(b, await botIn(guild), guild) : [];
+}
 
 const canLogIn = (channel, me) => channel?.type === ChannelType.GuildText && CHANNEL_PERMS.every((name) => channel.permissionsFor(me)?.has(P[name]));
 // What /manage logs-setup asks for as well.
@@ -120,10 +147,10 @@ export async function basicsPlan(guild) {
     const rows = await rowsOf(guild.id);
     const items = BASICS.map((b) => {
         const row = rows.get(b.key);
-        const base = { key: b.key, label: b.label, page: b.page, on: isOn(row) };
+        const base = { key: b.key, label: b.label, page: b.page, on: isOn(b, row) };
         if (base.on) return base;
         const run = { ...(row ?? b.newRow), ...startAt(b, row), ...b.mild };
-        return { ...base, does: b.does(run, b.key === 'antiNuke' ? outOfReach(guild, me) : []), except: b.except?.(run) || undefined, missing: missingFor(b, me) };
+        return { ...base, does: b.does(run, b.key === 'antiNuke' ? outOfReach(guild, me) : []), except: b.except?.(run) || undefined, missing: missingFor(b, me, guild) };
     });
     const off = items.filter((i) => !i.on);
     const log = await alertChannel(guild);
@@ -156,12 +183,26 @@ async function tell(guild, channel, { title, lines, by, where }) {
  * @returns {Promise<{ ok: false, error: string } | { ok: true, on: string[], stayed: Array<{ label, why }>,
  *     log: { id, name, made: boolean }|null, changeId: number|null }>}   ok: false = nothing was changed
  */
-export async function turnOnBasics(guild, { by = null, where, channelId = null, createChannel = false }) {
+export function turnOnBasics(guild, opts) {
+    // One at a time for a server. A second press while the first is still at work waited for nothing and made
+    // a second #mod-log; now it runs after the first and finds the channel, and the four switched on.
+    const id = String(guild.id);
+    // silent: the press before this one told its own caller about its error; this one only waits for it to end.
+    const run = (turning.get(id) ?? Promise.resolve()).catch(() => {}).then(() => turnOn(guild, opts));
+    turning.set(id, run);
+    // silent: the caller has the same promise and its error; this only clears the place in the line.
+    run.catch(() => {}).finally(() => { if (turning.get(id) === run) turning.delete(id); });
+    return run;
+}
+const turning = new Map();
+const MOD_LOG_TOPIC = 'What the bot and your moderators did. Only staff can see this channel.';
+
+async function turnOn(guild, { by = null, where, channelId = null, createChannel = false }) {
     const me = await botIn(guild);
     const rows = await rowsOf(guild.id);
-    const off = BASICS.filter((b) => !isOn(rows.get(b.key)));
+    const off = BASICS.filter((b) => !isOn(b, rows.get(b.key)));
     if (!off.length) return { ok: true, on: [], stayed: [], log: null, changeId: null };
-    const stayed = off.map((b) => ({ b, missing: missingFor(b, me) })).filter((x) => x.missing.length)
+    const stayed = off.map((b) => ({ b, missing: missingFor(b, me, guild) })).filter((x) => x.missing.length)
         .map(({ b, missing }) => ({ key: b.key, label: b.label, why: needsText(missing) }));
     const ready = off.filter((b) => !stayed.some((s) => s.key === b.key));
     if (!ready.length) return { ok: false, error: `Nothing was switched on. ${stayed.map((s) => `${s.label}: ${s.why}`).join(' ')}` };
@@ -174,13 +215,18 @@ export async function turnOnBasics(guild, { by = null, where, channelId = null, 
     if (!log) {
         if (createChannel) {
             if (!canMakeChannel(me)) return { ok: false, error: 'The bot needs Manage Channels and Manage Roles to make a private channel. Pick an existing one instead.' };
-            log = await guild.channels.create({
-                name: 'mod-log', type: ChannelType.GuildText, parent: findCategory(guild, 'staff')?.id,
-                topic: 'What the bot and your moderators did. Only staff can see this channel.',
-                permissionOverwrites: privateOverwrites(guild), reason: 'Turn on the basics: a private channel for the alerts',
-            }).catch((err) => { logger.warn(`[Basics] could not make a channel in ${guild.id}: ${err.message}`); return null; });
-            if (!log) return { ok: false, error: 'Discord did not let the bot make the channel. Nothing was changed. Pick an existing channel instead.' };
-            made = true;
+            // The one this made before, when a press got as far as the channel and no further (or came from
+            // another process at the same moment): used again, not made a second time.
+            log = [...guild.channels.cache.values()].find((c) => c.name === 'mod-log' && c.topic === MOD_LOG_TOPIC && canLogIn(c, me)) ?? null;
+            if (!log) {
+                log = await guild.channels.create({
+                    name: 'mod-log', type: ChannelType.GuildText, parent: findCategory(guild, 'staff')?.id,
+                    topic: MOD_LOG_TOPIC,
+                    permissionOverwrites: privateOverwrites(guild), reason: 'Turn on the basics: a private channel for the alerts',
+                }).catch((err) => { logger.warn(`[Basics] could not make a channel in ${guild.id}: ${err.message}`); return null; });
+                if (!log) return { ok: false, error: 'Discord did not let the bot make the channel. Nothing was changed. Pick an existing channel instead.' };
+                made = true;
+            }
         } else {
             log = guild.channels.cache.get(String(channelId || '')) ?? null;
             if (!canLogIn(log, me)) {

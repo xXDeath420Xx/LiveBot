@@ -16,6 +16,9 @@
  *   5. Removing the old bot is never automatic. We report which bots are now redundant and
  *      leave the kick to a human.
  */
+import { PAGES } from './manage-nav.js';
+import { PLAN_FEATURES, setUpWays, readSetUp, switchOf } from './feature-setup.js';
+import { FEATURE_SPECS } from './feature-config-spec.js';
 import { PermissionFlagsBits } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
@@ -208,9 +211,6 @@ const STEPS = {
   },
 };
 
-/** The guild's own birthday role. Empty today only because Birthday Bot never actually granted it. */
-const BIRTHDAY_ROLE = '1488337520889430277';
-
 // ── Inspection ───────────────────────────────────────────────────────────────
 
 /**
@@ -221,6 +221,7 @@ const BIRTHDAY_ROLE = '1488337520889430277';
  * @returns {Promise<{lastNumber:number, lastUserId:string|null, sampled:number}|null>}
  */
 export async function readCountingState(channel, scan = 200) {
+  // silent: a channel that cannot be read has no current number; the counting step then says so and asks where to start.
   const msgs = await channel.messages.fetch({ limit: Math.min(scan, 100) }).catch(() => null);
   if (!msgs?.size) return null;
 
@@ -316,6 +317,7 @@ function missingPerms(channel, guild, names) {
  * each target bot's top role and report exactly which are removable today.
  */
 export async function readiness(guild, ctx = {}) {
+  // silent: without our own member our top role counts as the lowest, so every bot reads as above us: the stricter answer.
   const me = guild.members.me ?? await guild.members.fetchMe().catch(() => null);
   const myTop = me?.roles?.highest?.position ?? 0;
 
@@ -632,7 +634,7 @@ export function deriveLogRouting(families, guild) {
  * feature unclaimed — and the sweep offers the manual path instead of the server being told
  * nothing at all about its stream announcements.
  */
-const STEP_FEATURE = Object.freeze({
+export const STEP_FEATURE = Object.freeze({
   counting: 'counting', counting_disable: 'counting',
   logging: 'logging', timezone: 'timezone', catbot: 'catbot', growtree: 'growtree', owo: 'owo',
   birthday: 'birthday', kofi: 'kofi', emoji_ready: 'emoji', cannabis_ready: 'cannabis',
@@ -654,12 +656,37 @@ const STEP_FEATURE = Object.freeze({
  * produce the SAME audit. A caller that already has this data passes it in and nothing is re-read;
  * a caller that does not gets it anyway instead of silently getting a worse answer.
  */
+/**
+ * How many kinds of message are still unexplained, of the bots that can be removed.
+ *
+ * The removal check asks for an explanation only from a bot that is a candidate. The note on the plan counted
+ * every row of the scan, so a server whose last bots had left, or whose only "bot" was the name of a webhook or
+ * one of ours, was told that messages were unexplained and that removal waited for them. The rule is the
+ * check's own (standingOf, core/bot-retirement.js). A bot whose state cannot be read is counted: the number
+ * may be too high, never too low.
+ */
+export async function openShapes(guild, scanId, scanBots, open) {
+  const rows = (Array.isArray(open) ? open : []).filter(r => r?.bot_id != null && Number(r.n) > 0);
+  if (!rows.length) return 0;
+  const { standingOf } = await import('./bot-retirement.js');
+  let total = 0;
+  for (const r of rows) {
+    const name = (scanBots ?? []).find(b => String(b.bot_id) === String(r.bot_id))?.name ?? null;
+    let state = 'candidate';
+    try { state = (await standingOf(guild, r.bot_id, scanId, name)).state; }
+    catch (err) { logger.warn(`[Takeover] ${guild?.id}: could not tell whether a scanned bot is one to remove; its unexplained messages are counted: ${err?.message ?? err}`); }
+    if (state === 'candidate') total += Number(r.n);
+  }
+  return total;
+}
+
 export async function scanContext(guild) {
   const { getLatestScan, getBots, scannableChannels } = await import('./guild-analyzer.js');
   const { summariseBot, asList } = await import('./takeover-classifier.js');
 
-  const scan = await getLatestScan(guild.id).catch(() => null);
-  const scanBots = scan ? await getBots(scan.id).catch(() => []) : [];
+  // Not swallowed: plan() catches a scan that cannot be read, logs it, and plans as if it knew nothing.
+  const scan = await getLatestScan(guild.id);
+  const scanBots = scan ? await getBots(scan.id) : [];
   const unreadableChannels = scannableChannels(guild)?.skipped ?? [];
 
   let unattributed = 0;
@@ -668,10 +695,11 @@ export async function scanContext(guild) {
   const recoveredCommands = new Map(); // bot name -> command/reply pairs caught on camera
 
   if (scan) {
-    const [[row]] = await pool.execute(
-      'SELECT COUNT(*) AS n FROM guild_scan_templates WHERE scan_id = ? AND attributed = 0', [scan.id])
-      .catch(() => [[{ n: 0 }]]);
-    unattributed = Number(row?.n ?? 0);
+    const [open] = await pool.execute(
+      'SELECT bot_id, COUNT(*) AS n FROM guild_scan_templates WHERE scan_id = ? AND attributed = 0 GROUP BY bot_id', [scan.id])
+      // silent: the count is a note on the plan; the removal check counts for itself, per bot.
+      .catch(() => [[]]);
+    unattributed = await openShapes(guild, scan.id, scanBots, open);
 
     // Read what each bot actually POSTED, and work out which of its jobs it was really doing here.
     //
@@ -682,7 +710,7 @@ export async function scanContext(guild) {
     const [rows] = await pool.execute(
       `SELECT id, bot_id, sample, occurrences, attributed, triggers, channels
          FROM guild_scan_templates WHERE scan_id = ?`,
-      [scan.id]).catch(() => [[]]);
+      [scan.id]);
 
     // Channel IDS are what the scan stores; channel NAMES are what the classifier can reason about
     // ("#server-logs" says something, "1466968286158651609" says nothing). Resolved once here.
@@ -774,7 +802,10 @@ export async function plan(guild, opts = {}) {
   const detected = opts.bots ?? await detectBots(guild);
 
   // The scan half of the audit. Loaded unless the caller already has it.
-  const ctx = opts.scan !== undefined ? opts : { ...opts, ...await scanContext(guild).catch(() => ({})) };
+  const ctx = opts.scan !== undefined ? opts : { ...opts, ...await scanContext(guild).catch((err) => {
+    logger.warn(`[Takeover] the scan of ${guild.id} could not be read for the plan: ${err.message}`);
+    return { scanUnread: true };
+  }) };
 
   // A bot the catalog cannot name still did things here, and the scan read them (scanContext reads
   // unknown bots against every feature). Plan against what it was SEEN doing, so an unlisted welcome
@@ -860,7 +891,7 @@ export async function plan(guild, opts = {}) {
       done: !!(row?.is_active && Number(row.current_count) === (live?.lastNumber ?? -1)),
       // Missing permissions is a real blocker. An unreadable number is not — it usually means the
       // channel is empty or nobody has counted recently, and the answer is to say where to start.
-      blocked: miss.length ? `missing ${miss.join(', ')}` : null,
+      blocked: miss.length ? `our bot is missing ${miss.join(', ')} in #${countingChannel.name}. Give it that in Discord, in the channel's settings, under Permissions` : null,
       needsInput: !miss.length && !live
         ? `we could not read a current number out of #${countingChannel.name} — nobody has posted one `
           + 'recently. Tell us what to start from, or run /arcade counting to set it yourself.'
@@ -993,6 +1024,7 @@ export async function plan(guild, opts = {}) {
 
   // ── OwO -> our critters game (/owo) ──
   if (byFeature.has('owo')) {
+    // silent: unreadable reads as not switched on, so the step stays open.
     const [[owo]] = await pool.execute('SELECT enabled FROM critter_config WHERE guild_id = ?', [guildId]).catch(() => [[null]]);
     push('owo', {
       label: STEPS.owo.label, done: !!owo?.enabled,
@@ -1222,12 +1254,13 @@ export async function plan(guild, opts = {}) {
       .map(([, id, label]) => ({ label, actual: guild.roles.cache.get(id)?.name }))
       .filter(r => r.actual && r.actual !== r.label);
 
-    const panelBlocker = !channel ? 'self-assign channel not found'
-      : missingRoles.length ? `these roles no longer exist: ${missingRoles.join(', ')}`
+    const panelBlocker = !channel ? 'the channel the old role panels were in is gone. Under "This server\'s profile", press "Read it again", then "Approve"'
+      : missingRoles.length ? `these roles no longer exist: ${missingRoles.join(', ')}. Under "This server's profile", press "Read it again", then "Approve"`
         : missingEmoji.length ? `upload the platform emoji first — not in this server yet: ${missingEmoji.join(', ')}`
           : null;
     // Surface the old panels we will take down, BEFORE anyone clicks anything. The one destructive
     // act in the whole takeover should never be a surprise discovered afterwards.
+    // silent: only the wording of the step depends on it; the run looks for the old panels again.
     const oldPanels = channel ? await findOldPanels(channel, profile.panels).catch(() => []) : [];
 
     push('carlbot_panels', {
@@ -1344,6 +1377,7 @@ export async function plan(guild, opts = {}) {
   // their server has never had.
   const unusedByBot = new Map();
   const confirmed = await handConfirmed(guild);
+  const { isAutoVerifiable: machineChecked } = await import('./bot-retirement.js');
 
   for (const [feature, bot] of byFeature) {
     if (HANDLED.has(feature)) continue;
@@ -1352,7 +1386,8 @@ export async function plan(guild, opts = {}) {
 
     // Only when there IS a scan to have seen it in. With no scan we know nothing, and offering
     // everything is the honest response to knowing nothing.
-    if (ctx.scan && ctx.observed?.size && !didHere(bot, feature)) {
+    // And only a scan that ran to its end: one that is still reading, or was stopped, has not looked everywhere yet.
+    if (ctx.scan?.status === 'complete' && ctx.observed?.size && !didHere(bot, feature)) {
       (unusedByBot.get(bot.name) ?? unusedByBot.set(bot.name, []).get(bot.name)).push(spec.label);
       continue;
     }
@@ -1411,8 +1446,9 @@ export async function plan(guild, opts = {}) {
     // Already set up here? Then say so. The step used to ask for input for ever, with a link to a
     // page where the thing was plainly switched on.
     // Or staff said so themselves, under the bot's removal checks. That answer counts here too.
+    const byHand = confirmedByHand(confirmed, bot.id, feature, machineChecked(feature));
     const ready = await setUpHere(feature, guild)
-      ?? (confirmed.has(bot.id) ? `Set up by hand, confirmed by ${confirmed.get(bot.id)}.` : null);
+      ?? (byHand ? `Set up by hand, confirmed by ${byHand}.` : null);
     if (ready) {
       push(`setup_${feature}`, {
         label: spec.label,
@@ -1430,8 +1466,7 @@ export async function plan(guild, opts = {}) {
     push(`setup_${feature}`, {
       label: spec.label,
       done: false,
-      needsInput: `set it up on the dashboard${spec.replacement.startsWith('/') ? ` or with ${spec.replacement}` : ` (${spec.replacement})`}, `
-        + `and point it at the channel/role you want — we do not pick that for you.${seen}`,
+      needsInput: `${setUpWhere(spec)}, and point it at the channel/role you want — we do not pick that for you.${seen}`,
       note: `replaces ${bot.name}${bot.coverage === 'partial' && bot.why ? ` — ${bot.why}` : ''}${readFrom}`,
       replaces: bot.name,
       ...link,
@@ -1445,7 +1480,7 @@ export async function plan(guild, opts = {}) {
       noop: 'nothing to carry across — no step needed',
       note: [...unusedByBot].map(([name, labels]) => `${name}: ${labels.join(', ')}`).join(' · ')
         + '. Read out of the scan: none of these ever posted anything in this server. If one of them '
-        + 'is switched on but simply never fired, set it up on its own page of the dashboard.',
+        + 'is switched on but simply never fired, find it by its name in the menu of this dashboard and set it up on its page.',
     });
   }
 
@@ -1514,120 +1549,94 @@ export async function plan(guild, opts = {}) {
 }
 
 /**
- * Features of the general kind whose own settings show that they are set up in a server. One way, or a
- * list of ways when a feature can be had in more than one: [table, condition, the column that names its channel
- * (true: channel_id; false: none)]. The condition is what the feature itself runs on: switched on, and
- * with a channel where it cannot post without one.
- *
- * Not here, and so still asked for (or confirmed by hand under the bot's removal checks):
- *   events, shoutouts, chat_relay, multistream   no one row says the server has what the old bot did
- *   reminders, soundboard                         nothing to set up; what a server saved in the old bot is its own
- *   lastfm                                        not replaced
+ * Features of the general kind whose own settings show that they are set up in a server: the entries of the one
+ * table (core/feature-setup.js) marked `plan`. The form, the list of what the owner said yes to and the overview
+ * checklist read the same entries, so none of them can say "set up" where another says "not yet".
  * Features with a step of their own (STEP_FEATURE) are read there, not here.
  */
-const SET_UP = Object.freeze({
-  qotd: ['qotd_channels', 'enabled = 1', true],
-  starboard: ['starboard_config', 'enabled = 1 AND channel_id IS NOT NULL', true],
-  suggestions: ['suggestion_config', 'enabled = 1', false],
-  tickets: ['ticket_panels', 'is_active = 1', false],
-  stat_channels: ['stat_display_channels', '1 = 1', true],
-  welcome: ['welcome_settings', "COALESCE(channel_id, '') <> ''", true],
-  // Either place a role for new members is kept: the Welcome page's one role, or the Auto roles list.
-  autorole: [['welcome_settings', "COALESCE(auto_role_id, '') <> ''", false], ['autoroles_config', 'is_enabled = 1', false]],
-  forms: ['form_panels', "COALESCE(message_id, '') <> ''", true],
-  temp_voice: ['temp_channel_config', "COALESCE(creator_channel_id, '') <> ''", 'creator_channel_id'],
-  auto_publish: ['auto_publisher_config', 'is_enabled = 1', false],
-  proxy: ['guild_feature_config', "feature_key = 'proxy' AND JSON_UNQUOTE(JSON_EXTRACT(config, '$.enabled')) IN ('1', 'true')", false],
-  tts: ['voice_reader_config', 'enabled = 1', false],
-  sticky: ['sticky_messages', '1 = 1', true],
-  auto_purge: [['scheduled_purges', 'enabled = 1', true], ['channel_purge_rules', 'enabled = 1', true]],
-  game_news: ['game_patch_watchers', 'is_enabled = 1', true],
-  social_feeds: [['youtube_feeds', '1 = 1', 'discord_channel_id'], ['twitter_feeds', '1 = 1', true], ['bluesky_feeds', '1 = 1', true],
-    ['reddit_feeds', '1 = 1', true], ['rss_feeds', '1 = 1', true]],
-  tiktok: ['subscriptions', "paused = 0 AND streamer_id IN (SELECT streamer_id FROM streamers WHERE platform = 'tiktok')", 'announcement_channel_id'],
-  clips: ['twitch_clip_feeds', 'enabled = 1', true],
-  verification: ['verify_config', 'enabled = 1', 'gate_channel_id'],
-  alt_detection: ['join_gate_config', 'alt_enabled = 1', false],
-  ai_chat: ['ai_config', 'enabled = 1', false],
-  pokemon: ['pokemon_settings', 'spawn_enabled = 1', 'pokemon_channel_id'],
-  destiny: ['destiny_settings', 'enabled = 1', false],
-  // Only reached when the scan gave no profile to build the step of their own from.
-  streams: ['subscriptions', 'paused = 0', 'announcement_channel_id'],
-  free_games: ['free_games_subscriptions', 'is_enabled = 1', 'discord_channel_id'],
-  throne: ['throne_guild_config', "COALESCE(featured_username, '') <> ''", false],
-  reaction_roles: ['reaction_role_panels', "message_id IS NOT NULL AND message_id <> 'PENDING'", true],
-});
-
-/** The ways of SET_UP for a feature, each as [table, condition, channel column or null]. For the schema test as well. */
-export function setUpWays(feature) {
-  const entry = SET_UP[feature];
-  if (!entry) return [];
-  return (Array.isArray(entry[0]) ? entry : [entry])
-    .map(([table, where, channel]) => [table, where, channel === true ? 'channel_id' : channel || null]);
-}
-export const SET_UP_FEATURES = Object.freeze(Object.keys(SET_UP));
+export { setUpWays };
+export const SET_UP_FEATURES = PLAN_FEATURES;
 
 /**
- * Standing commands the server can switch off itself: [table, a further condition, is it off while there is
- * no row at all, where it is switched on]. Music is refused until its switch is on (utils/music_helpers.js);
- * the economy and the two flags run until somebody switches them off.
+ * Standing commands the server can switch off itself, and where it switches them on again. Whether one is on is
+ * read from the same table. Music is refused until its switch is on (utils/music_helpers.js); the economy and
+ * the two flags run until somebody switches them off.
  */
-const STANDING_SWITCH = Object.freeze({
-  music: ['music_config', '', true, 'on the Music page'],
-  economy: ['economy_config', '', false, 'on the Economy page'],
-  giveaways: ['guild_feature_flags', "feature_key = 'giveaways'", false, 'in the Feature catalog'],
-  polls: ['guild_feature_flags', "feature_key = 'polls'", false, 'in the Feature catalog'],
+const STANDING_WHERE = Object.freeze({
+  music: 'on the Music page',
+  economy: 'on the Economy page',
+  giveaways: 'in the Feature catalog',
+  polls: 'in the Feature catalog',
 });
-export const STANDING_SWITCHES = Object.freeze(Object.fromEntries(Object.entries(STANDING_SWITCH).map(([k, [table]]) => [k, table])));
+export const STANDING_SWITCHES = Object.freeze(Object.fromEntries(Object.keys(STANDING_WHERE).map((k) => [k, switchOf(k).table])));
 
 /** A sentence saying a standing feature is switched off in this server, or null when it is on or cannot be read. */
 export async function switchedOffHere(feature, guild) {
-  const [table, extra, offWithoutRow, where] = STANDING_SWITCH[feature] ?? [];
-  if (!table) return null;
-  let rows;
-  try {
-    [rows] = await pool.execute(
-      `SELECT enabled FROM \`${table}\` WHERE guild_id = ?${extra ? ` AND ${extra}` : ''} LIMIT 1`, [guild.id]);
-  } catch { return null; }
-  if (!Array.isArray(rows)) return null;
-  const off = rows.length ? Number(rows[0]?.enabled) !== 1 : offWithoutRow;
-  return off ? `It is switched off in this server: switch it on ${where}.` : null;
+  const where = STANDING_WHERE[feature];
+  if (!where) return null;
+  const { on } = await readSetUp(feature, guild.id);
+  return on === false ? `It is switched off in this server: switch it on ${where}.` : null;
 }
 
-/** bot id -> the name of whoever pressed "I set these up myself" for that bot in this server. */
+/**
+ * Where a generic step is set up, in words that point at something on the page: the link drawn under the step
+ * ("Open <label> settings", dashboard/views/partials/manage/takeover.ejs), or the command when there is no page.
+ */
+export function setUpWhere(spec) {
+  const command = spec.replacement?.startsWith('/') ? spec.replacement : null;
+  // The name the menu shows for that page: its own title, or the label of the feature the page is drawn from.
+  const title = spec.page ? (PAGES.find(p => p.page === spec.page)?.title ?? FEATURE_SPECS[spec.page]?.label ?? spec.label) : null;
+  if (title) return `set it up on the "${title}" page${command ? `, or with ${command}` : ''}`;
+  return command ? `set it up with ${command}` : `set it up: ${spec.replacement}`;
+}
+/** The same for a feature key, as a whole sentence part for the removal checks. Null for a key that is no feature. */
+export const whereToSetUp = (feature) => (FEATURES[feature] ? `${FEATURES[feature].label}: ${setUpWhere(FEATURES[feature])}` : null);
+
 /** Where a person finishes what the preview cannot: the bot's own card on the takeover page. */
 export const BOT_CARD = 'on this page under "What we found", open this bot, press "I set these up myself" if it is offered, then "Remove this bot"';
 /** The checks that are still open, as one line. */
 export const openGates = (gates) => gates.map(g => `${g.label}: ${g.detail}`).join('; ');
 
+/**
+ * bot id -> { by, features } for each bot that has a confirmation by hand that still counts: the name of
+ * whoever pressed "I set these up myself", and the jobs it was given for (empty for one from before the jobs
+ * were kept). "Still counts" is the removal check's own rule (ackState): not one given before the bot left,
+ * or before the member that is here now joined.
+ */
 export async function handConfirmed(guild) {
+  const { ackState } = await import('./bot-retirement.js');
   const [rows] = await pool.execute(
-    'SELECT bot_id, snapshot FROM guild_retire_state WHERE guild_id = ? AND snapshot IS NOT NULL', [guild.id])
+    'SELECT bot_id, snapshot, retired_at FROM guild_retire_state WHERE guild_id = ? AND snapshot IS NOT NULL', [guild.id])
+    // silent: unreadable means nobody is taken to have confirmed anything.
     .catch(() => [[]]);
   const out = new Map();
   for (const r of rows) {
-    let snap = r.snapshot;
-    try { if (typeof snap === 'string') snap = JSON.parse(snap); } catch { continue; }
-    const by = snap?.parity_ack?.by;
-    if (by) out.set(r.bot_id, guild.members?.cache?.get(by)?.displayName ?? 'staff');
+    const ack = ackState(r, guild.members?.cache?.get(r.bot_id)?.joinedTimestamp ?? null).parityAck;
+    if (!ack?.by) continue;
+    out.set(r.bot_id, { by: guild.members?.cache?.get(ack.by)?.displayName ?? 'staff', features: Array.isArray(ack.features) ? ack.features : [] });
   }
   return out;
 }
 
+/**
+ * Does a confirmation by hand stand for this job of this bot? Never for a job the removal check reads from the
+ * plan (`machineChecked`): the step is that check's proof, and a person's word for another job is not it. And
+ * only for the jobs the confirmation names, when it names any.
+ */
+export function confirmedByHand(confirmed, botId, feature, machineChecked) {
+  const ack = confirmed.get(botId);
+  if (!ack || machineChecked) return null;
+  if (ack.features.length && !ack.features.includes(feature)) return null;
+  return ack.by;
+}
+
 /** A sentence saying the feature is set up in this server (and where), or null when it is not or we cannot tell. */
 export async function setUpHere(feature, guild) {
-  const found = [];
-  let any = false;
-  for (const [table, where, channel] of setUpWays(feature)) {
-    const [rows] = await pool.execute(
-      `SELECT ${channel ? `\`${channel}\` AS channel_id` : '1 AS n'} FROM \`${table}\` WHERE guild_id = ? AND ${where} LIMIT 5`, [guild.id])
-      .catch(() => [[]]);
-    if (!rows.length) continue;
-    any = true;
-    found.push(...rows.map(r => guild.channels?.cache?.get(r.channel_id)?.name).filter(Boolean));
-  }
-  if (!any) return null;
-  const names = [...new Set(found)].slice(0, 5);
+  if (!PLAN_FEATURES.includes(feature)) return null;
+  // Unreadable reads as not set up here, so a person is asked: the stricter answer.
+  const { on, channels } = await readSetUp(feature, guild.id);
+  if (on !== true) return null;
+  const names = [...new Set(channels.map(id => guild.channels?.cache?.get(id)?.name).filter(Boolean))].slice(0, 5);
   return `Set up here already${names.length ? `, in ${names.map(n => `#${n}`).join(', ')}` : ''}.`;
 }
 
@@ -1694,7 +1703,7 @@ export async function apply(guild, planned, only, { userId = null } = {}) {
     const dec = decisions.forStep(step.key);
     if (dec.declined) {
       results.push({ ...step, outcome: `refused: declined on the form (${dec.key} = ${dec.value})` });
-      logger.warn(`[Takeover] refused "${step.key}" on ${guild.name} — the owner answered ${dec.key}=${dec.value}`);
+      logger.warn(`[Takeover] refused "${step.key}" on ${guild.name} — the form says ${dec.key}=${dec.value}`);
       continue;
     }
 
@@ -1731,7 +1740,7 @@ export async function apply(guild, planned, only, { userId = null } = {}) {
 // Only features with a clean, tested runStep enable belong here — anything else is a manual
 // follow-up we REPORT rather than pretend to flip, because a half-done irreversible takeover is
 // worse than an honest "you still need to do X".
-const ENABLE_AFTER_REMOVAL = Object.freeze({
+export const ENABLE_AFTER_REMOVAL = Object.freeze({
   counting: ['counting'],
   logging: ['logging'],
   streams: ['streams'],
@@ -1739,7 +1748,7 @@ const ENABLE_AFTER_REMOVAL = Object.freeze({
   catbot: ['catbot'],
   owo: ['owo'],
   birthday: ['birthday'],
-  custom_commands: ['nightbot_commands', 'nightbot_autoresponses'],
+  custom_commands: ['custom_commands', 'nightbot_commands', 'nightbot_autoresponses'],
   emoji: ['emoji_ready'],
   cannabis: ['cannabis_ready'],
   moderation: ['protection'],
@@ -1747,6 +1756,106 @@ const ENABLE_AFTER_REMOVAL = Object.freeze({
   throne: ['throne'],
   leveling: ['leveling'],
 });
+
+/** What the full run may run by itself: a step that is one click away, or one that only waits for the old bot to go. */
+const RUNS_ITSELF = new Set(['ready', 'sequenced']);
+/** The same, for the three replacements that post or plant something (role panels, the tree, Ko-fi). */
+const RUNS_ITSELF_POSTING = new Set(['ready', 'sequenced', 'deliberate']);
+const PLAN_SECTION = 'press "Preview plan" under "Apply feature parity" on this page to see it';
+
+/**
+ * What switching on a replacement will come to, read from the plan: { ok, run, why }.
+ *
+ * The removal check takes some plan steps as its proof (`proofKeys`), and it wants every one of them done. The
+ * run can do the ones it may run by itself (`enableKeys`, in a state of `allowed`); anything else that is not
+ * done stays not done, and the removal is then refused. So the answer is worked out here, once, from the same
+ * plan, for the preview and for the run: the preview used to promise whatever had an enable step at all.
+ */
+export function enableOutlook(enableKeys, proofKeys, steps, allowed = RUNS_ITSELF) {
+  const proof = steps.filter(s => proofKeys.includes(s.key));
+  if (!proof.length) return { ok: false, run: [], why: `the plan has no step that shows the replacement is in place — ${PLAN_SECTION}` };
+  const run = [];
+  const open = [];
+  for (const s of proof) {
+    const status = s.status ?? statusOf(s);
+    if (status === 'done') continue;
+    if (enableKeys.includes(s.key) && allowed.has(status)) { run.push(s); continue; }
+    const reason = s.declined || s.blocked || s.needsInput || s.deliberate || s.sequenced || s.noop || null;
+    open.push(`${s.label ?? s.key} is not set up (${STATUS_LABELS[status] ?? status}${reason ? `: ${reason}` : ''})`);
+  }
+  if (open.length) return { ok: false, run: [], why: `${open.join('; ')} — ${PLAN_SECTION}` };
+  return { ok: true, run, why: null };
+}
+
+/**
+ * Will this bot be removed, and what is switched on first: { ok, why, enable }.
+ *
+ * One decision for the preview of the full run and for the run itself. Both hand over what the removal check
+ * just said (`verdict`, from evaluate()) and the plan, and both do what this says.
+ *
+ * @param verdict    evaluate()'s answer for the bot, read now
+ * @param spec       the bot's enable spec: { label, keys, allowed }
+ * @param verifiable whether the bot's main job can be checked by machine at all
+ * @param ownsData   true where the enable itself makes the "data" check true (we rebuild the role panels)
+ */
+export function removalDecision(verdict, { spec, steps, proofKeys, verifiable, ownsData = false, soakWaived = false }) {
+  // Gone, kept, ours, or a webhook's name: not something to remove, and said with its own reason.
+  if (verdict.state && verdict.state !== 'candidate') return { ok: false, why: verdict.note, enable: [] };
+  const open = verdict.gates.filter(g => g.pass !== true);
+  const waived = soakWaived ? ' (soak waived)' : '';
+  // A job nothing can check by machine is checked by a person, on this bot's card. Once that is recorded
+  // the gates are green and the bot goes like any other; until then the line says what is open and where.
+  if (!verifiable) {
+    if (open.length) return { ok: false, why: `${openGates(open)} — ${BOT_CARD}`, enable: [] };
+    return { ok: true, why: `confirmed by hand — remove${waived}`, enable: [], byHand: true };
+  }
+  const parity = open.find(g => g.id === 'parity') ?? null;
+  const byHand = !!parity?.byHand;
+  // What our own enable would come to, asked before anything is said: a check we cannot close from here is
+  // named with its reason, not hidden behind the ones that come after it.
+  let outlook = parity && spec.label && !byHand ? enableOutlook(spec.keys, proofKeys, steps, spec.allowed) : null;
+  // What the enable itself needs (a token from the form), asked here so the preview knows it too.
+  const unmet = outlook?.ok && outlook.run.length ? spec.precondition?.() ?? null : null;
+  if (unmet) outlook = { ok: false, run: [], why: unmet };
+  // Checks our own enable is about to make true, so a red reading is not what stops the removal.
+  const ours = (g) => (g.id === 'parity' && !!outlook?.ok) || (ownsData && g.id === 'data');
+  const blockers = open.filter(g => !ours(g));
+  if (blockers.length) {
+    const said = blockers.filter(g => !(g.id === 'parity' && outlook));
+    const why = [outlook && !outlook.ok ? outlook.why : null, said.length ? openGates(said) : null].filter(Boolean).join('; ');
+    return { ok: false, why: `${why}${byHand ? ` — ${BOT_CARD}` : ''}`, enable: [] };
+  }
+  if (!parity) return { ok: true, why: `the replacement is in place — remove${waived}`, enable: [] };
+  return { ok: true, why: `${spec.label}, then remove${waived}`, enable: outlook.run };
+}
+
+/**
+ * Do what was decided for one bot, and only that: switch on the steps the decision lists, then remove.
+ *
+ * Nothing is switched on that the decision does not list. With the replacement already in place the list is
+ * empty, and the run used to post the role panels again, or plant the tree again, all the same.
+ *
+ * @param decision  removalDecision()'s answer
+ * @param spec      { run(steps), after?() }: `after` is what must be on record before the removal (the role
+ *                  panels count as the old bot's data, once ours are up)
+ * @param remove    async () => retire()'s answer
+ * @param onRemoved async (done) => void, for what follows a removal (the post about the old tree)
+ */
+export async function carryOut(decision, spec, remove, onRemoved = null) {
+  if (!decision.ok) return `SKIPPED (nothing enabled) — ${decision.why}`;
+  let done = [];
+  if (!decision.byHand) {
+    try {
+      if (decision.enable.length) done = await spec.run(decision.enable);
+      await spec.after?.();
+    } catch (err) { return `SKIPPED — could not enable replacement: ${err.message}`; }
+  }
+  const res = await remove();
+  if (!res.ok) return decision.byHand ? `removal SKIPPED — ${res.error}` : `enabled ${done.join(', ') || '—'}; removal SKIPPED — ${res.error}`;
+  if (onRemoved) await onRemoved(done);
+  return `removed via ${res.method}${res.verdict?.soakWaived ? ', soak waived' : ''}`
+    + (decision.byHand ? ' (confirmed by hand)' : done.length ? ` → ${done.join(', ')}` : '');
+}
 
 /**
  * Which present bots to remove, and in what order. Pure so it can be tested without a live client —
@@ -1789,7 +1898,7 @@ export function selectRemovals(present, { ours, exclude = new Set(), decisions }
  * to (DISBOARD, Blerp). `exclude` lets the caller veto specific bot ids after reading the dry run.
  */
 export async function executeAll(guild, { scanId, userId, overrideSoak = false, dryRun = true, exclude = [] } = {}) {
-  const { retire, evaluate, isAutoVerifiable, acknowledgeExtraction } = await import('./bot-retirement.js');
+  const { retire, evaluate, isAutoVerifiable, acknowledgeExtraction, parityStepsFor, memberNow } = await import('./bot-retirement.js');
   const decisions = await loadDecisions(guild.id);
   const planned = await plan(guild);
   const stepFor = (key) => planned.steps.find(s => s.key === key);
@@ -1809,35 +1918,37 @@ export async function executeAll(guild, { scanId, userId, overrideSoak = false, 
   const enableSpec = (bot) => {
     const keys = ENABLE_AFTER_REMOVAL[bot.feature] ?? [];
     if (keys.length) return {
-      label: `enable ${keys.map(k => stepFor(k)?.label ?? k).join(' + ')}`,
-      run: async () => {
+      // Named after the steps the plan really has: a key with no step is nothing that can be switched on.
+      label: `enable ${[...new Set(keys.map(k => stepFor(k)?.label).filter(Boolean))].join(' + ') || FEATURES[bot.feature]?.label || bot.feature}`,
+      keys, allowed: RUNS_ITSELF,
+      // Only the steps removalDecision() chose: never one that is blocked, waits for an answer, was declined
+      // on the form, or is done already. "Apply selected" refuses those, and so does this.
+      run: async (chosen) => {
         const d = [];
-        for (const k of keys) {
-          const st = stepFor(k);
-          if (!st) { d.push(`${k}: no plan step`); continue; }
-          if (decisions.forStep(st.key).declined) { d.push(`${st.label ?? k} (declined on the form — left off)`); continue; }
-          await runStep(guild, st); d.push(st.label ?? k);
-        }
+        for (const st of chosen) { await runStep(guild, st); d.push(st.label ?? st.key); }
         return d;
       },
     };
+    const own = parityStepsFor(bot.feature);
     if (bot.feature === 'reaction_roles') return {
-      label: 'post the role panels',
+      label: 'post the role panels', keys: own, allowed: RUNS_ITSELF_POSTING,
+      // Only called with steps to run: panels that are up already are not posted a second time.
       run: async () => {
         const r = await postPanels(guild);
-        // Carl-bot is a data-holder: the gate wants its panels rebuilt before it goes. We JUST rebuilt
-        // them, so the acknowledgement is a true statement, not a rubber stamp — record it so the
-        // removal's data gate passes on the strength of the thing we actually did.
-        await acknowledgeExtraction(guild.id, bot.id, userId).catch(() => {});
         return [`posted ${Array.isArray(r) ? r.filter(x => x.outcome === 'posted').length : ''} panel(s)`.trim()];
       },
+      // Carl-bot is a data-holder: the gate wants its panels rebuilt before it goes. Ours are up (just posted,
+      // or read as done by the removal check), so the acknowledgement is a true statement, not a rubber stamp.
+      // silent: if this cannot be written the removal check still reads "data" as open, and refuses.
+      after: async () => { await acknowledgeExtraction(guild.id, bot.id, userId).catch(() => {}); },
     };
     if (bot.feature === 'growtree') return {
-      label: 'carry the tree over',
+      label: 'carry the tree over', keys: own, allowed: RUNS_ITSELF_POSTING,
       run: async () => {
         // Read the incumbent's LIVE tree rather than planting one server's tree into another. The
         // name and height were hardcoded here — a specific tree, at a specific height, watered by a
         // specific person — so every guild with Grow a Tree got a stranger's tree planted in it.
+        // silent: a tree that cannot be read is said to be unreadable in the line below.
         const old = await readIncumbentTree(guild).catch(() => null);
         if (!old) return ['no readable tree to carry over — the first /tree plants a sapling'];
         const { plantTree } = await import('./growtree/manager.js');
@@ -1848,23 +1959,36 @@ export async function executeAll(guild, { scanId, userId, overrideSoak = false, 
       },
     };
     if (bot.feature === 'kofi') return {
-      label: 'connect Ko-fi',
+      label: 'connect Ko-fi', keys: own, allowed: RUNS_ITSELF,
+      // Asked by removalDecision() when there is something to connect, so the preview and the run both know.
+      precondition: () => (decisions.kofiToken ? null
+        : 'the form has no Ko-fi token, and Ko-fi cannot be connected without one. Under "What the server wants", press "Get the link" and answer the Ko-fi question on the form'),
       run: async () => {
-        if (!decisions.kofiToken) return ['Ko-fi token missing — setup skipped'];
+        if (!decisions.kofiToken) throw new Error('no Ko-fi token was given on the form');
         const { setup } = await import('./kofi-manager.js');
         await setup(guild.id, { verificationToken: decisions.kofiToken });
         return ['Ko-fi connected (map tiers with /creator kofi tier)'];
       },
     };
-    return { label: '', run: async () => [] };
+    return { label: '', keys: [], allowed: RUNS_ITSELF, run: async () => [] };
   };
 
   // Removal that is NOT a gated retire: a bot the owner explicitly chose to drop that has nothing to
   // replace and no data to lose (DISBOARD's listing). Blerp is deliberately NOT here — it must be
   // removed by hand AFTER the clips are saved, because a kick destroys the only copy anyone can reach.
+  /** Why a direct removal cannot go ahead, or null. Asked by the preview and by the run. */
+  const cannotRemove = async (botId) => {
+    const { member, unknown } = await memberNow(guild, botId);
+    if (unknown) return unknown;
+    if (member && member.kickable === false) return 'our role cannot remove it: move our role above its highest role in Discord, under Server Settings, Roles';
+    return null;
+  };
   const directRemove = async (botId, why) => {
-    const member = await guild.members.fetch(botId).catch(() => null);
+    const stop = await cannotRemove(botId);
+    if (stop) return `SKIPPED — ${stop}`;
+    const { member } = await memberNow(guild, botId);
     if (!member) return 'already gone';
+    // silent: without the list of integrations the bot is removed as a member instead.
     const integrations = await guild.fetchIntegrations().catch(() => null);
     const hit = integrations?.find(i => i.application?.id === botId);
     // Integration delete is preferred (it also clears slash commands), but it can fail — DISBOARD's
@@ -1894,35 +2018,24 @@ export async function executeAll(guild, { scanId, userId, overrideSoak = false, 
     const verifiable = isAutoVerifiable(bot.feature);
     const spec = enableSpec(bot);
 
-    // Gates our OWN enable step is about to satisfy, so a red reading here is not a real blocker.
-    //
-    // `parity` is soft ONLY when our enable will actually satisfy it. If the bot does something we
-    // cannot machine-check — a welcome message, an auto-role — running the enable changes nothing
-    // about that gate, and calling it soft made the dry run promise a removal that `retire()` then
-    // refused. The run enabled the replacement, the removal was declined, and the only trace was a
-    // string in the results nobody reads. A dry run that lies is worse than no dry run.
-    // And only when there IS an enable step for it: with none, a red parity stays red.
-    const softParity = (g) => !!spec.label && !/cannot be checked automatically/.test(g.detail ?? '');
-    const softGate = (g) => (g.id === 'parity' && softParity(g))
-      || (bot.feature === 'reaction_roles' && g.id === 'data');
+    // What the removal check says right now, and what follows from it. The preview and the run both come here,
+    // so the preview cannot promise a removal that the run then refuses: the same inputs, the same answer.
+    const decide = async () => {
+      const verdict = await evaluate(guild, bot.id, scanId, { overrideSoak });
+      const proofKeys = (verdict.inUse ?? [bot.feature]).flatMap(f => parityStepsFor(f));
+      return removalDecision(verdict, {
+        spec, steps: planned.steps, proofKeys, verifiable,
+        ownsData: bot.feature === 'reaction_roles', soakWaived: overrideSoak,
+      });
+    };
 
-    // Read-only prediction for the dry run. It calls evaluate() — which touches nothing — so the dry
-    // run tells the TRUTH about what will happen, instead of optimistically listing removals that then
-    // skip live (the exact way the first dry run misled).
     const predict = async () => {
       if (isBlerp) return { ok: false, why: 'left in place — save its clips first, then remove it yourself (a kick loses them)' };
-      if (isDisboard) return { ok: true, why: 'you asked to drop the listing — direct removal (nothing to replace)' };
-      const pre = await evaluate(guild, bot.id, scanId, { overrideSoak });
-      // A job nothing can check by machine is checked by a person, on this bot's card. Once that is recorded
-      // the gates are green and the bot goes like any other; until then the line says what is open and where.
-      if (!verifiable) {
-        const open = pre.gates.filter(g => g.pass !== true);
-        if (open.length) return { ok: false, why: `${openGates(open)} — ${BOT_CARD}` };
-        return { ok: true, why: `"${bot.feature}" was confirmed by hand — remove${overrideSoak ? ' (soak waived)' : ''}` };
+      if (isDisboard) {
+        const stop = await cannotRemove(bot.id);
+        return stop ? { ok: false, why: stop } : { ok: true, why: 'the form says to drop the listing — direct removal (nothing to replace)' };
       }
-      const blockers = pre.gates.filter(g => g.pass !== true && !softGate(g));
-      if (blockers.length) return { ok: false, why: openGates(blockers) };
-      return { ok: true, why: `${spec.label}, then remove${overrideSoak ? ' (soak waived)' : ''}` };
+      return decide();
     };
 
     actions.push({
@@ -1930,33 +2043,19 @@ export async function executeAll(guild, { scanId, userId, overrideSoak = false, 
       run: async () => {
         if (isBlerp) return 'LEFT IN PLACE — save its clips, then remove it yourself (a kick loses them)';
         if (isDisboard) return await directRemove(bot.id, 'Takeover: owner dropped the DISBOARD listing');
-        if (!verifiable) {
-          const first = await evaluate(guild, bot.id, scanId, { overrideSoak });
-          const open = first.gates.filter(g => g.pass !== true);
-          if (open.length) return `SKIPPED — ${openGates(open)} — ${BOT_CARD}`;
-          const gone = await retire(guild, bot.id, { scanId, userId, overrideSoak });
-          return gone.ok ? `removed via ${gone.method}${gone.verdict?.soakWaived ? ', soak waived' : ''} (confirmed by hand)` : `removal SKIPPED — ${gone.error}`;
-        }
 
-        // Gate the removal on everything EXCEPT parity first, without side effects. If a real gate
-        // (evidence, hierarchy, data) is red, skip WITHOUT enabling — otherwise we would leave a
-        // replacement running next to a bot we could not remove, doubling its output.
-        const pre = await evaluate(guild, bot.id, scanId, { overrideSoak });
-        const blockers = pre.gates.filter(g => g.pass !== true && !softGate(g));
-        if (blockers.length) return `SKIPPED (nothing enabled) — ${blockers.map(g => `${g.label}: ${g.detail}`).join('; ')}`;
-
-        let done = [];
-        try { done = await spec.run(); } catch (err) { return `SKIPPED — could not enable replacement: ${err.message}`; }
-
-        const res = await retire(guild, bot.id, { scanId, userId, overrideSoak });
-        if (!res.ok) return `enabled ${done.join(', ') || '—'}; removal SKIPPED — ${res.error}`;
-
-        if (bot.feature === 'growtree' && decisions.value('tree') === 'fresh') {
-          const old = await readIncumbentTree(guild).catch(() => null);
-          try { await postForestFire(guild, null, { name: old?.name ?? 'the old tree' }); done.push('forest fire'); }
-          catch (err) { done.push(`forest fire FAILED: ${err.message}`); }
-        }
-        return `removed via ${res.method}${res.verdict?.soakWaived ? ', soak waived' : ''}${done.length ? ` → ${done.join(', ')}` : ''}`;
+        // If a real check (evidence, hierarchy, data) is open, or the replacement cannot be switched on from
+        // here, skip WITHOUT enabling — otherwise we would leave a replacement running next to a bot we could
+        // not remove, doubling its output.
+        return carryOut(await decide(), spec,
+          () => retire(guild, bot.id, { scanId, userId, overrideSoak }),
+          async (done) => {
+            if (!(bot.feature === 'growtree' && decisions.value('tree') === 'fresh')) return;
+            // silent: without the old tree's name the post says "the old tree".
+            const old = await readIncumbentTree(guild).catch(() => null);
+            try { await postForestFire(guild, null, { name: old?.name ?? 'the old tree' }); done.push('forest fire'); }
+            catch (err) { done.push(`forest fire FAILED: ${err.message}`); }
+          });
       },
     });
   }
@@ -1977,15 +2076,18 @@ export async function executeAll(guild, { scanId, userId, overrideSoak = false, 
         const p = await a.predict();
         results.push({ phase: a.phase, label: a.label, willRun: p.ok, outcome: p.ok ? `WILL RUN — ${p.why}` : `WILL SKIP — ${p.why}` });
       } else {
-        results.push({ phase: a.phase, label: a.label, outcome: await a.run() });
+        const r = { phase: a.phase, label: a.label, outcome: await a.run() };
+        // One field says whether it ran, for the count and for the page alike.
+        r.willRun = /^(removed via|uploaded)/.test(r.outcome);
+        results.push(r);
       }
     } catch (err) {
       logger.error(`[Takeover] executeAll "${a.label}" ${dryRun ? 'predict' : 'run'} failed: ${err.message}`, { stack: err.stack });
-      results.push({ phase: a.phase, label: a.label, outcome: `${dryRun ? 'PREDICT' : 'RUN'} ERROR: ${err.message}` });
+      results.push({ phase: a.phase, label: a.label, willRun: false, outcome: `${dryRun ? 'PREDICT' : 'RUN'} ERROR: ${err.message}` });
     }
   }
 
-  const willRunCount = dryRun ? results.filter(r => r.willRun).length : results.filter(r => /removed via|uploaded|posted/.test(r.outcome)).length;
+  const willRunCount = results.filter(r => r.willRun).length;
   return { dryRun, guild: guild.name, order: results, followUps, kept, removableCount: removable.length, willRunCount };
 }
 
@@ -2005,8 +2107,10 @@ async function runStep(guild, step) {
       // already are. So we take the live value; the plan's number is only a fallback for when the
       // re-read fails (a transient fetch error must never seed 0 and wipe the channel).
       let seed = Number(step.lastNumber) || 0;
+      // silent: without the channel the count starts from the number the plan read.
       const ch = await guild.channels.fetch(step.channelId).catch(() => null);
       if (ch?.isTextBased?.()) {
+        // silent: without a fresh reading the count starts from the number the plan read.
         const live = await readCountingState(ch).catch(() => null);
         if (live && Number.isInteger(live.lastNumber)) {
           if (live.lastNumber !== seed) {
@@ -2190,7 +2294,7 @@ async function runStep(guild, step) {
             `INSERT INTO autoresponders
                (guild_id, trigger_text, response_text, match_type, case_sensitive, enabled, cooldown_seconds, created_by)
              VALUES (?, ?, ?, 'regex', 0, 1, 5, ?)`,
-            [g, a.pattern, a.response, step.createdBy ?? '365905620060340224']);
+            [g, a.pattern, a.response, step.createdBy ?? guild.ownerId]);
         }
       }
       return;
@@ -2245,7 +2349,7 @@ async function runStep(guild, step) {
         `INSERT INTO throne_guild_config (guild_id, featured_username, set_by)
          VALUES (?, ?, ?)
          ON DUPLICATE KEY UPDATE featured_username = VALUES(featured_username), set_by = VALUES(set_by)`,
-        [g, profile.throneUsername, '365905620060340224']);
+        [g, profile.throneUsername, guild.ownerId]);
       return;
     }
 
@@ -2427,6 +2531,7 @@ export async function postPanels(guild, { userId = null } = {}) {
   // panel in every other channel standing, which is why a server ended up with our new panels in one
   // place and the old ones still live in another.
   for (const [name, target] of posted) {
+    // silent: an old panel that cannot be found is left where it is; nothing is reported as taken down.
     for (const old of await findOldPanels(target, profile.panels).catch(() => [])) {
       const title = (old.embeds[0]?.title ?? '').trim().toLowerCase();
       if (title !== name.trim().toLowerCase()) continue;
@@ -2506,6 +2611,7 @@ export async function postTwitchLinkPanel(guild, channelId) {
       .setURL(`${base}/link/twitch`));
 
   const msg = await channel.send({ embeds: [embed], components: [row] });
+  // silent: logged below; the post itself is up.
   await msg.pin(ascii('Takeover: members need to be able to find this')).catch(() => {
     // Pinning is a nicety. A full pin list, or no Pin Messages, must not fail the whole post.
     logger.warn(`[Takeover] posted the Twitch link panel in #${channel.name} but could not pin it`);
@@ -2575,6 +2681,7 @@ export async function postForestFire(guild, channelId, { name = null } = {}) {
   });
 
   const sapling = await channel.send(await buildTreeMessage(res.tree, guild));
+  // silent: a pin is a nicety; the tree is posted.
   await sapling.pin(ascii('Takeover: the new tree')).catch(() => {});
 
   logger.info(`[Takeover] burned "${lost}" (${height}ft) in ${guild.name}; planted "${res.tree.name}"`);
@@ -2595,6 +2702,7 @@ async function readIncumbentTree(guild) {
   const channel = guild.channels.cache.find(c => c.isTextBased?.() && nameMatches(c, /grow-a-tree|tree/));
   if (!channel) return null;
 
+  // silent: no readable tree is said as such by the caller.
   const msgs = await channel.messages.fetch({ limit: 20 }).catch(() => null);
   if (!msgs) return null;
 

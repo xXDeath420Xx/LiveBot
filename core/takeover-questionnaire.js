@@ -18,6 +18,7 @@
  * the relevant bot/condition is present, because core/takeover-decisions.js STEP_DECISION gates plan
  * steps on them. Generic replaceable bots get `bot_<feature>` keys (not step-gated, same as before).
  */
+import crypto from 'crypto';
 import pool from '../utils/db.js';
 import { CATALOGUE, QCC } from './takeover-questions.js';
 // Straight from the catalog, NOT via takeover-manager. The manager imports this module's consumer
@@ -27,54 +28,6 @@ import { resolveBotMeta, featuresOf, FEATURES } from './takeover-bots.js';
 import { getProfile } from './takeover-profile.js';
 import logger from '../utils/logger.js';
 import { everyone, holdersOf } from './all-members.js';
-
-/**
- * Catalogue feature -> [table, condition] that shows the guild has it switched on (for `have` badges).
- * A row alone is not that: most of these tables keep a row for a feature that was switched off again, and
- * two of them (the event schedule, the Twitch schedule) are made switched off.
- */
-const HAVE_TABLE = Object.freeze({
-  feat_antinuke: ['anti_nuke_config', 'enabled = 1'], feat_antiraid: ['raid_detection_config', '(enabled = 1 OR auto_lockdown_enabled = 1)'],
-  feat_phishing: ['phishing_config', 'enabled = 1'],
-  feat_verify: ['verify_config', 'enabled = 1'], feat_suggestions: ['suggestion_config', 'enabled = 1'], feat_starboard: ['starboard_config', 'enabled = 1'],
-  feat_leveling: ['level_config', 'enabled = 1'], feat_qotd: ['qotd_channels', 'enabled = 1'], feat_events: ['event_schedule_config', 'is_enabled = 1'],
-  feat_confessions: ['confession_config', 'enabled = 1'], feat_twitchsched: ['twitch_schedule_sync_config', 'is_enabled = 1'],
-  feat_tickets: ['ticket_panels', 'is_active = 1'], feat_economy: ['economy_config', 'enabled = 1'], feat_serverstats: 'stat_display_channels',
-});
-export const HAVE_TABLES = HAVE_TABLE;
-
-/**
- * A bot `feature` slug -> the catalogue key(s) it satisfies, so replacing it flips those items to
- * `have`.
- *
- * The catalogue is meant to be "things your server has never had, that you could switch on". An
- * item the takeover is ALREADY bringing across is not that, and asking an owner whether they would
- * like welcome messages — while the plan above says we are taking over the welcome messages their
- * bot posts today — is the fastest way to make the whole page look like it was written for someone
- * else. This map is what keeps the menu honest, so it has to cover every feature the catalog knows,
- * not the six it happened to start with.
- */
-const FEATURE_TO_CATALOGUE = Object.freeze({
-  moderation: ['feat_warnings', 'feat_automod', 'feat_antiraid', 'feat_antispam', 'feat_phishing'],
-  soundboard: ['feat_soundboard'],
-  free_games: ['feat_selfpromo'],
-  streams: ['feat_selfpromo', 'feat_socialfeeds'],
-  custom_commands: ['feat_tags'],
-  cannabis: ['feat_confessions'],
-  leveling: ['feat_leveling'],
-  welcome: ['feat_welcome'],
-  tickets: ['feat_tickets'],
-  starboard: ['feat_starboard'],
-  suggestions: ['feat_suggestions'],
-  giveaways: ['feat_giveaways'],
-  polls: ['feat_polls'],
-  qotd: ['feat_qotd'],
-  events: ['feat_events'],
-  music: ['feat_music'],
-  economy: ['feat_economy'],
-  reaction_roles: ['feat_verify'],
-  birthday: ['feat_announce'],
-});
 
 /** Raise it when the text of a question changes, so stored sets are written again. */
 const WORDING = 2;
@@ -86,12 +39,48 @@ const latestScan = async (guildId) => {
   return scan?.id ?? null;
 };
 
-const presentBots = async (scanId) => {
+const shortHash = (text) => crypto.createHash('sha1').update(String(text)).digest('hex').slice(0, 8);
+const isMemberId = (id) => /^\d+$/.test(String(id));
+
+/**
+ * The bots of the scan that are in the server now.
+ *
+ * The scan's own `present` flag is what was true when the scan ended. A bot that left since was still asked
+ * about, on a form whose owner had watched it go. So: where the live server is at hand, each bot is asked of
+ * Discord (a bot Discord could not be asked about keeps the scan's flag); where it is not, the record of bots
+ * seen gone or removed since the scan is read (core/bot-retirement.js: `retired_at`, `left_at`).
+ * A webhook is no member and keeps the scan's flag.
+ */
+export async function botsHere(guildId, scanId, guild = null) {
   const [bots] = await pool.execute(
-    "SELECT bot_id, name FROM guild_scan_bots WHERE scan_id = ? AND kind = 'bot' AND present = 1 ORDER BY messages DESC",
+    "SELECT bot_id, name, present FROM guild_scan_bots WHERE scan_id = ? AND kind = 'bot' ORDER BY messages DESC",
     [scanId]);
-  return bots;
-};
+  const flagged = (b) => Number(b.present) === 1;
+  const { memberNow, ackState } = await import('./bot-retirement.js');
+
+  if (guild?.members) {
+    const here = [];
+    for (const b of bots) {
+      if (!isMemberId(b.bot_id)) { if (flagged(b)) here.push(b); continue; }
+      const now = await memberNow(guild, b.bot_id);
+      if (now.unknown ? flagged(b) : !now.gone) here.push(b);
+    }
+    return here;
+  }
+
+  let gone = new Map();
+  let scanEnd = 0;
+  try {
+    const [[scan]] = await pool.execute('SELECT finished_at FROM guild_scans WHERE id = ?', [scanId]);
+    scanEnd = scan?.finished_at ? new Date(scan.finished_at).getTime() : 0;
+    const [rows] = await pool.execute('SELECT bot_id, snapshot, retired_at FROM guild_retire_state WHERE guild_id = ?', [guildId]);
+    gone = new Map(rows.map((r) => [String(r.bot_id), ackState(r).since ?? 0]));
+  } catch (err) {
+    // The scan's flag is the answer then, as it was before.
+    logger.warn(`[questionnaire] the record of bots that left could not be read for ${guildId}: ${err.message}`);
+  }
+  return bots.filter((b) => flagged(b) && !((gone.get(String(b.bot_id)) ?? 0) > scanEnd));
+}
 
 // ── decision templates. Each returns a question in the shape the page already renders. ──────────────
 const D = 'Decisions', ROLES = 'Roles', SEC = 'Security';
@@ -182,14 +171,20 @@ const slug = (s) => String(s ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '_').re
 const listOf = (xs) => xs.length < 2 ? (xs[0] ?? '')
   : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`;
 
-async function detectHave(guildId) {
+/**
+ * The features of the menu this server has set up already, for the mark the form shows beside them. Each is
+ * asked of the one table (core/feature-setup.js) through the list's own entry, so the form and the list of
+ * what the owner said yes to cannot disagree about it.
+ */
+export async function detectHave(guildId) {
+  const { CATALOGUE_SETUP } = await import('./takeover-catalogue.js');
   const have = new Set();
-  for (const [key, spec] of Object.entries(HAVE_TABLE)) {
-    const [table, where] = Array.isArray(spec) ? spec : [spec, null];
-    try {
-      const [[row]] = await pool.execute(`SELECT COUNT(*) n FROM \`${table}\` WHERE guild_id = ?${where ? ` AND ${where}` : ''}`, [guildId]);
-      if (row.n > 0) have.add(key);
-    } catch { /* table may not exist in some deployments — skip */ }
+  for (const c of CATALOGUE) {
+    const check = CATALOGUE_SETUP[c.key]?.done;
+    if (!check) continue;
+    // A check that fails marks nothing: the feature is offered, not claimed.
+    const on = await check({ id: String(guildId) }).catch((err) => { logger.debug?.(`[questionnaire] ${c.key} could not be read: ${err.message}`); return false; });
+    if (on) have.add(c.key);
   }
   return have;
 }
@@ -219,7 +214,7 @@ async function securityQuestions(guild) {
       && !/admin|owner|staff|mod|founder/i.test(r.name)
       && count(r) > 0 && count(r) <= 3);
     if (suspect) out.push({
-      key: 'sec_alt', section: SEC, q: `The "${suspect.name}" role`,
+      key: 'sec_alt', subject: String(suspect.id), section: SEC, q: `The "${suspect.name}" role`,
       why: `A role called "${suspect.name}" carries administrator power and sits on ${count(suspect)} `
          + `account(s). It may be deliberate — you would know better than us.`,
       options: [
@@ -260,8 +255,11 @@ export function keyedQuestions(asked, previous = null, owners = {}) {
   for (const [text, { q, name }] of current) {
     let key = had.get(text);
     if (!key) {
-      key = [q.key, `${q.key}_${slug(name)}`].find((k) => !taken.has(k));
-      if (!key) continue;
+      // Its own key, then its key with its name, then that with a number: two bots with one name and one job
+      // are still two questions. A bot was left out of the form here when both keys were taken.
+      const named = `${q.key}_${slug(name)}`;
+      key = [q.key, named].find((k) => !taken.has(k));
+      for (let n = 2; !key; n++) if (!taken.has(`${named}_${n}`)) key = `${named}_${n}`;
       taken.add(key);
     }
     out.push({ ...q, key });
@@ -269,15 +267,42 @@ export function keyedQuestions(asked, previous = null, owners = {}) {
   return out;
 }
 
-/** key -> question, for the bot questions of earlier sets that have an answer. */
-async function answeredOwners(guildId, previous) {
-  const known = { ...(previous?.owners ?? {}) };
-  for (const d of previous?.decisions ?? []) known[d.key] ??= d.q;
-  if (!Object.keys(known).length) return {};
+/**
+ * Give a question about a thing that changes from one scan to the next its key.
+ *
+ * "The 4 spare roles", "the role clean-up" and "the role with administrator power" are asked under one key
+ * each, and the answer is stored by key. After a rescan the roles can be other roles: "leave them empty" was
+ * then shown as the answer about roles the owner had never been asked about. So a question says what it is
+ * about (`subject`), and a key that holds an answer about something else is not handed on: the question gets
+ * its base key with the subject added, and the old answer stays where it was, unread.
+ *
+ * @param {Array} decisions
+ * @param {Record<string,string>} known  key -> the subject an existing answer was given about
+ */
+export function subjectKeys(decisions, known = {}) {
+  return decisions.map((d) => {
+    if (d.subject == null) return d;
+    const base = d.base ?? d.key;
+    const held = Object.entries(known).find(([k, subject]) => subject === d.subject && (k === base || k.startsWith(`${base}_`)));
+    const key = held ? held[0] : (known[base] != null && known[base] !== d.subject) ? `${base}_${shortHash(d.subject)}` : base;
+    return { ...d, base, key };
+  });
+}
+
+/** What earlier sets said their answered questions were about: { owners: key -> bot question, subjects: key -> subject }. */
+async function answeredBefore(guildId, previous) {
+  const owners = { ...(previous?.owners ?? {}) };
+  for (const d of previous?.decisions ?? []) owners[d.key] ??= d.q;
+  const subjects = { ...(previous?.subjects ?? {}) };
+  if (!Object.keys(owners).length && !Object.keys(subjects).length) return { owners: {}, subjects: {} };
   const [rows] = await pool.execute('SELECT item_key FROM takeover_questionnaire WHERE guild_id = ?', [guildId]);
   const answered = new Set(rows.map((r) => r.item_key));
-  return Object.fromEntries(Object.entries(known).filter(([key]) => answered.has(key)));
+  const kept = (map) => Object.fromEntries(Object.entries(map).filter(([key]) => answered.has(key)));
+  return { owners: kept(owners), subjects: kept(subjects) };
 }
+
+/** Changes when the questions do, and only then: a page that was opened before sends it with every answer. */
+export const setIdOf = (decisions) => shortHash(JSON.stringify((decisions ?? []).map((d) => [d.key, d.q, d.subject ?? null, (d.options ?? []).map((o) => o.v)])));
 
 /**
  * Build (and persist) the questionnaire for a guild. `guild` is the live discord.js Guild when we have
@@ -291,18 +316,21 @@ export async function buildQuestionnaire(guildId, guild = null, previous = null)
   const scanId = await latestScan(guildId);
   // Not saved: "nobody has scanned yet" stops being true the moment somebody does.
   if (!scanId) return { scanned: false, decisions: [], catalogue: [], generatedAt: new Date().toISOString() };
-  const owners = await answeredOwners(guildId, previous);
+  const { owners, subjects: answeredSubjects } = await answeredBefore(guildId, previous);
 
+  // silent: without the profile the questions about roles are left out; the ones about bots are still asked.
   const profile = await getProfile(guildId).catch(() => null);
-  const bots = await presentBots(scanId);
+  const bots = await botsHere(guildId, scanId, guild);
 
   const decisions = [];
   const coveredFeatures = new Set();
   const asked = [];
+  const askedBots = [];
   for (const b of bots) {
     const meta = resolveBotMeta(b.bot_id, b.name);
     if (!meta || meta.coverage === 'self' || meta.coverage === 'system') continue;
     asked.push({ q: botDecision(meta), name: meta.name });
+    askedBots.push(String(b.bot_id));
     for (const f of featuresOf(meta)) coveredFeatures.add(f);
   }
   const botQuestions = keyedQuestions(asked, previous, owners);
@@ -317,8 +345,10 @@ export async function buildQuestionnaire(guildId, guild = null, previous = null)
     // By name. "4 spare roles" asked the owner to decide about roles nobody had shown them.
     const names = listOf([...dups, ...empty].map((x) => `"${x.name}"`));
     const one = spareCount === 1;
+    // What the two questions are about: these roles, and no others.
+    const roleSubject = shortHash([...dups, ...empty].map((x) => String(x.id ?? x.name)).sort().join(','));
     decisions.push({
-      key: 'spare_roles', section: ROLES, q: `${spareCount} spare role${spareCount === 1 ? '' : 's'}`,
+      key: 'spare_roles', subject: roleSubject, section: ROLES, q: `${spareCount} spare role${spareCount === 1 ? '' : 's'}`,
       why: `Nobody holds ${one ? 'this role' : 'these roles'} right now: ${names}. An empty role is not always an unused one: `
          + `a role for muted or hacked accounts is empty on most days, so say below which to leave alone. `
          + `${one ? 'If it is spare, it' : 'The spare ones'} would make ${one ? 'a good game or interest role' : 'good game or interest roles'}, `
@@ -330,7 +360,7 @@ export async function buildQuestionnaire(guildId, guild = null, previous = null)
       note: 'New names, one per line (for example Fortnite, Minecraft, Movie Nights), and any role to leave alone.',
     });
     if (!seenKeys.has('panels_ok')) decisions.push({
-      key: 'roles_ok', section: ROLES, q: 'The role clean-up',
+      key: 'roles_ok', subject: roleSubject, section: ROLES, q: 'The role clean-up',
       why: `Renaming ${names} into the names you gave above. Nothing with a person `
          + `in it is touched, and nothing is deleted.`,
       options: [{ v: 'go', label: 'Go ahead' }, { v: 'hold', label: 'Hold off for now' }],
@@ -360,15 +390,20 @@ export async function buildQuestionnaire(guildId, guild = null, previous = null)
   // Always: free-text.
   decisions.push(...QCC);
 
-  // Catalogue with `have` marks.
+  // The menu. `have`: this bot has it set up in this server already, which the form says beside it.
   const have = await detectHave(guildId);
-  for (const f of coveredFeatures) for (const k of FEATURE_TO_CATALOGUE[f] ?? []) have.add(k);
   const catalogue = CATALOGUE.map((c) => ({ ...c, have: have.has(c.key) }));
 
   for (const q of botQuestions) owners[q.key] = q.q;
-  const set = { scanned: true, wording: WORDING, scanId, owners, decisions, catalogue, generatedAt: new Date().toISOString() };
+  const tied = subjectKeys(decisions, answeredSubjects);
+  const subjects = { ...answeredSubjects };
+  for (const d of tied) if (d.subject != null) subjects[d.key] = d.subject;
+  const set = {
+    scanned: true, wording: WORDING, scanId, id: setIdOf(tied), owners, subjects, bots: askedBots,
+    decisions: tied, catalogue, generatedAt: new Date().toISOString(),
+  };
   await persist(guildId, set);
-  logger.info(`[questionnaire] built for ${guildId}: ${decisions.length} decisions (${bots.length} bots scanned)`);
+  logger.info(`[questionnaire] built for ${guildId}: ${tied.length} decisions (${bots.length} bots in the server)`);
   return set;
 }
 
@@ -397,8 +432,37 @@ export async function getQuestionnaire(guildId, { rebuild = false } = {}) {
   try { stored = row?.questionnaire_json ? JSON.parse(row.questionnaire_json) : null; } catch { /* build it again */ }
   // By number where the set has one: a scan can finish in the second the set was made. Older sets have only the time.
   const rescanned = stored?.scanId ? scanId !== stored.scanId : Number(row?.rescanned);
-  if (stored?.scanned && stored.wording === WORDING && !rebuild && !Number(row.reread) && !rescanned) return stored;
+  const fresh = stored?.scanned && stored.wording === WORDING && !rebuild && !Number(row.reread) && !rescanned;
+  if (fresh && !(await botLeft(guildId, stored))) return stored;
   return buildQuestionnaire(guildId, null, stored);
 }
 
-export default { buildQuestionnaire, getQuestionnaire };
+/**
+ * Has a bot the stored set asks about left since the set was made? Looked at before a stored set is handed
+ * out, so the form stops asking about a bot the day it leaves and not at the next scan. Cheap on purpose:
+ * the member cache first, Discord only for a bot the cache does not have, and without a live server the
+ * record of bots seen gone.
+ */
+async function botLeft(guildId, stored) {
+  const asked = Array.isArray(stored?.bots) ? stored.bots.filter(isMemberId) : null;
+  if (!asked?.length) return false;   // a set from before bots were kept is built again at the next scan
+  try {
+    const { memberNow, ackState } = await import('./bot-retirement.js');
+    const guild = global.botManager?.getClientForGuild?.(guildId)?.guilds?.cache?.get(guildId) ?? null;
+    if (guild?.members?.cache) {
+      for (const id of asked) {
+        if (guild.members.cache.has(id)) continue;
+        if ((await memberNow(guild, id)).gone) return true;
+      }
+      return false;
+    }
+    const made = new Date(stored.generatedAt).getTime() || 0;
+    const [rows] = await pool.execute('SELECT bot_id, snapshot, retired_at FROM guild_retire_state WHERE guild_id = ?', [guildId]);
+    return rows.some((r) => asked.includes(String(r.bot_id)) && (ackState(r).since ?? 0) > made);
+  } catch (err) {
+    logger.debug?.(`[questionnaire] could not look whether a bot left ${guildId}: ${err.message}`);
+    return false;
+  }
+}
+
+export default { buildQuestionnaire, getQuestionnaire, botsHere, subjectKeys, keyedQuestions, setIdOf };

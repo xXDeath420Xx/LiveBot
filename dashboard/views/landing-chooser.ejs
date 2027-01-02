@@ -150,6 +150,7 @@
         <span class="go"><%= locals.discordLoggedIn ? 'Open the stream bot' : 'Log in with Discord' %></span>
         <div class="mini">
           <div><b><%= Number(locals.twitchChannels || 0).toLocaleString() %></b><span>channels with go-live alerts</span></div>
+          <div><b><%= Number(locals.streamBotStreamers || 0).toLocaleString() %></b><span><%= Number(locals.streamBotStreamers || 0) === 1 ? 'streamer' : 'streamers' %> connected</span></div>
         </div>
       </a>
       <a class="card k" href="<%= kickHref %>">

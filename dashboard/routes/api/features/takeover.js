@@ -22,7 +22,7 @@ import {
 import { plan, apply, postPanels, postTwitchLinkPanel, postForestFire, executeAll, profileFor, KNOWN_BOTS, WEBHOOK_ONLY, resolveBotMeta, needsEvidence, presentBotNames, featuresOf, FEATURES } from '../../../../core/takeover-manager.js';
 import { deriveProfile, getProfile, approveProfile, choosePanelRole, needsReview } from '../../../../core/takeover-profile.js';
 import { cannotGive, refuseReward, powerWarning } from '../../../../core/reward-roles.js';
-import { evaluate, retire, autoAttribute, acknowledgeExtraction, acknowledgeParity, DATA_HOLDERS, DEFAULT_SOAK_HOURS } from '../../../../core/bot-retirement.js';
+import { evaluate, retire, autoAttribute, acknowledgeExtraction, acknowledgeParity, usableScanId, sameName, soakWaiverTyped, SOAK_PHRASE, DATA_HOLDERS, DEFAULT_SOAK_HOURS } from '../../../../core/bot-retirement.js';
 import { QUESTIONS, CATALOGUE } from '../../../../core/takeover-questions.js';
 import { classifyTemplate, summariseBot, asList } from '../../../../core/takeover-classifier.js';
 import { candidatesFor } from '../../../../core/takeover-bots.js';
@@ -105,6 +105,10 @@ router.get('/', async (req, res) => {
         const [retired] = await pool.execute(
             'SELECT bot_id, retired_at, method FROM guild_retire_state WHERE guild_id = ? AND retired_at IS NOT NULL',
             [guild.id]);
+        // The scan says who was here when it ended. A bot that joined again since is here now, and one we
+        // removed since is not: the member list we hold answers that, the scan cannot.
+        const hereNow = (id) => !!guild.members?.cache?.has(id);
+        const removed = (id) => (hereNow(id) ? null : retired.find(r => r.bot_id === id) ?? null);
 
         res.json({
             guildName: guild.name,
@@ -135,6 +139,7 @@ router.get('/', async (req, res) => {
                     .map(f => ({ key: f, label: FEATURES[f].label, page: FEATURES[f].page ?? null, href: FEATURES[f].href ?? null }));
                 return {
                     ...b,
+                    present: hereNow(b.bot_id) ? 1 : removed(b.bot_id) ? 0 : b.present,
                     channels: safeJson(b.channels, []),
                     known: !!meta,
                     feature: meta?.feature ?? null,
@@ -155,7 +160,7 @@ router.get('/', async (req, res) => {
                     gated: needsEvidence(meta, presentNames),
                     why: meta?.why ?? null,
                     holdsData: DATA_HOLDERS[b.bot_id] ?? null,
-                    retired: retired.find(r => r.bot_id === b.bot_id) ?? null,
+                    retired: removed(b.bot_id),
                     // A one-line answer to "what is this thing doing in my server?".
                     did: families
                         .slice(0, 4)
@@ -487,10 +492,14 @@ router.get('/questionnaire', async (req, res) => {
         // Generated per-guild from this guild's own scan (core/takeover-questionnaire.js). `questions`
         // keeps its name so the manage UI renderer is unchanged; `scanned:false` → run-scan prompt.
         const set = await getQuestionnaire(guild.id);
+        // Why there are no questions yet, when there are none: no scan at all is not the same as one that is
+        // still reading, or one that was stopped before its end.
+        const latest = set.scanned === false ? await getLatestScan(guild.id) : null;
         res.json({
             questions: set.decisions,
             catalogue: set.catalogue,
             scanned: set.scanned,
+            scanState: set.scanned !== false ? 'complete' : latest?.status ?? 'none',
             answers,
             url: link ? ownerLink(await openSecret(link.token)) : null,
             // Only the questions of this set: the table also holds the feature menu and answers to questions
@@ -658,20 +667,27 @@ router.post('/execute', ownerOnly, async (req, res) => {
         if (!guild) return;
 
         const dryRun = req.body?.dryRun !== false;
-        const norm = (v) => String(v ?? '').replace(/[’‘‛]/g, "'").replace(/[“”]/g, '"').trim();
 
         // Going live needs the server's name typed. A real barrier — this removes bots — but a
         // forgiving one: plenty of server names carry a curly apostrophe.
-        if (!dryRun && norm(req.body?.confirm) !== norm(guild.name)) {
+        if (!dryRun && !sameName(req.body?.confirm, guild.name)) {
             return res.status(400).json({ error: `Type the server name exactly to run for real: ${guild.name}` });
+        }
+
+        // Skipping the 24 hours for every bot at once asks for the phrase the removal of one bot asks for. A
+        // ticked box alone used to be enough here. The preview may show what a waiver would do without it.
+        const overrideSoak = req.body?.overrideSoak === true;
+        if (!dryRun && overrideSoak && !soakWaiverTyped(req.body?.acknowledgeSoakWaiver)) {
+            return res.status(400).json({ error: `To skip the 24h soak, type exactly: ${SOAK_PHRASE}. Every other gate is still enforced.` });
         }
 
         const scan = await getLatestScan(guild.id);
         const result = await executeAll(guild, {
-            scanId: scan?.id ?? null,
+            // The same scan the bot's card is judged on: a finished one, or none.
+            scanId: usableScanId(scan),
             userId: req.user?.id ?? null,
             dryRun,
-            overrideSoak: !!req.body?.overrideSoak,
+            overrideSoak,
             exclude: Array.isArray(req.body?.exclude) ? req.body.exclude : [],
         });
 
@@ -683,7 +699,7 @@ router.post('/execute', ownerOnly, async (req, res) => {
                 fields: [
                     ['Source', 'Dashboard → Takeover (execute)'],
                     ['By', userLabel(req.user)],
-                    ['Soak', req.body?.overrideSoak ? 'Waived' : 'Enforced'],
+                    ['Soak', overrideSoak ? 'Waived' : 'Enforced'],
                     ['Left alone', result.kept?.length ? result.kept.join(', ') : null, false],
                     ['Manual follow-ups', result.followUps?.length ? result.followUps.map(f => `• ${f}`).join('\n') : null, false],
                 ],
@@ -750,8 +766,7 @@ router.get('/bots/:botId/gates', async (req, res) => {
         const guild = resolveGuild(req, res);
         if (!guild) return;
         const scan = await getLatestScan(guild.id);
-        const usable = scan?.status === 'complete' ? scan.id : null;
-        res.json(await evaluate(guild, req.params.botId, usable));
+        res.json(await evaluate(guild, req.params.botId, usableScanId(scan)));
     } catch (err) {
         logger.error(`[API takeover] gates failed: ${err.message}`, { stack: err.stack });
         res.status(500).json({ error: 'Failed to evaluate gates' });
@@ -779,7 +794,12 @@ router.post('/bots/:botId/parity-ack', ownerOnly, async (req, res) => {
     try {
         const guild = resolveGuild(req, res);
         if (!guild) return;
-        const features = Array.isArray(req.body?.features) ? req.body.features.map(String).slice(0, 20) : [];
+        // What is confirmed is what the check itself cannot verify for this bot right now, worked out here. The
+        // page used to send the list, read back out of its own text.
+        const scan = await getLatestScan(guild.id);
+        const verdict = await evaluate(guild, req.params.botId, usableScanId(scan));
+        const features = verdict.unverifiable ?? [];
+        if (!features.length) return res.status(409).json({ error: 'Nothing about this bot is waiting for a confirmation by hand.' });
         await acknowledgeParity(guild.id, req.params.botId, req.user?.id ?? null, features);
         logger.info(`[Takeover] ${req.user?.id} confirmed hand-set-up parity for ${req.params.botId} `
             + `on ${guild.name}: ${features.join(', ') || '(unspecified)'}`);
@@ -794,12 +814,12 @@ router.post('/bots/:botId/retire', ownerOnly, async (req, res) => {
     try {
         const guild = resolveGuild(req, res);
         if (!guild) return;
-        if (String(req.body?.confirm ?? '') !== guild.name) {
+        if (!sameName(req.body?.confirm, guild.name)) {
             return res.status(400).json({ error: `Type the server name exactly to confirm: ${guild.name}` });
         }
 
         const scan = await getLatestScan(guild.id);
-        if (scan?.status !== 'complete') {
+        if (usableScanId(scan) == null) {
             return res.status(409).json({ error: 'A completed scan is required before removing a bot.' });
         }
 
@@ -809,7 +829,7 @@ router.post('/bots/:botId/retire', ownerOnly, async (req, res) => {
         // or a replayed request. It waives ONLY the soak; core/bot-retirement enforces the rest.
         let overrideSoak = false;
         if (req.body?.overrideSoak === true) {
-            if (String(req.body?.acknowledgeSoakWaiver ?? '') !== 'SKIP SOAK') {
+            if (!soakWaiverTyped(req.body?.acknowledgeSoakWaiver)) {
                 return res.status(400).json({
                     error: 'To skip the 24h soak, type exactly: SKIP SOAK. Every other gate is still enforced.',
                 });

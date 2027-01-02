@@ -1,5 +1,5 @@
 /*
- * Setup checklist: the "N of M recommended setup steps done" card on a server's dashboard
+ * Setup checklist: the "N of M setup steps done" card on a server's dashboard
  * overview, with a one-click link to each step that is not done yet and, for the first steps, the
  * guide that explains it.
  *
@@ -11,9 +11,8 @@
  *
  * It is not a new store. Every step reads state that already exists:
  *
- *   basics       the config rows the matching pages save (moderation_config.mod_log_channel_id,
- *                logging_config.log_channel_id, welcome_settings.channel_id, enabled automod_rules,
- *                ticket_panels / ticket_config)
+ *   basics       the config rows the matching pages save, read through the one table every part of the
+ *                dashboard asks (core/feature-setup.js: welcome, server_log, tickets, mod_log, automod)
  *   protections  rows of the Server security grid (core/security-overview.js getProtectionScore ->
  *                core/security-overview-logic.js PROTECTION_GRID), so the checklist and the security
  *                score can never disagree about what is on
@@ -27,8 +26,8 @@
  * 335; core/user-preferences.js). buildChecklist() is pure and tested in tests/nav-polish.test.js;
  * getSetupChecklist() is the live read, served at GET /api/guilds/:id/insight/checklist.
  */
-import pool from '../utils/db.js';
 import { getProtectionScore } from './security-overview.js';
+import { isSetUp } from './feature-setup.js';
 
 /**
  * The first steps, in order (see the header). `from: 'basic'` reads the basics map, `from: 'grid'`
@@ -60,8 +59,6 @@ export const PROTECTIONS = Object.freeze([
     { key: 'antiNuke', label: 'Turn on anti-nuke', why: 'Stops a compromised admin deleting channels and roles.', field: 'antiNukeEnabled' },
     { key: 'spammer', label: "Turn on Discord's spammer check", why: 'Acts on accounts Discord itself has flagged as spammers.', field: 'spammerEnabled' },
 ]);
-
-const truthy = (v) => v === true || v === 1 || v === '1';
 
 /**
  * @param {object} o
@@ -98,37 +95,25 @@ export function buildChecklist({ grid = [], basics = {} } = {}) {
     return { items, done, total, percent: total ? Math.round((done / total) * 100) : 0, complete: total > 0 && done === total };
 }
 
-/** One query's first row, or null when the table/columns cannot be read (state unknown). */
-async function first(sql, params) {
-    try {
-        const [rows] = await pool.execute(sql, params);
-        return { row: rows[0] || null };
-    } catch {
-        return null;
-    }
-}
+/** The basics, each by its entry in the one table (core/feature-setup.js): true, false, or null when it could not be read. */
+export const BASIC_SETUP = Object.freeze({ welcome: 'welcome', serverLog: 'server_log', tickets: 'tickets', modLog: 'mod_log', automod: 'automod' });
 
 /** The live checklist for one server. */
 export async function getSetupChecklist(guildId) {
-    const [score, mod, log, welcome, automod, tickets] = await Promise.all([
-        getProtectionScore(guildId).catch(() => ({ grid: [] })),
-        first('SELECT mod_log_channel_id FROM moderation_config WHERE guild_id = ?', [guildId]),
-        first('SELECT log_channel_id, enabled FROM logging_config WHERE guild_id = ?', [guildId]),
-        first('SELECT channel_id FROM welcome_settings WHERE guild_id = ?', [guildId]),
-        first('SELECT COUNT(*) AS n FROM automod_rules WHERE guild_id = ? AND is_enabled = 1', [guildId]),
-        // A ticket panel from the dashboard, or the /support ticket setup config (the Ticket system row of
-        // dashboard/services/feature-adoption.js counts the same two).
-        first(`SELECT (SELECT COUNT(*) FROM ticket_panels WHERE guild_id = ? AND is_active = 1)
-                    + (SELECT COUNT(*) FROM ticket_config WHERE guild_id = ?) AS n`, [guildId, guildId]),
+    const keys = Object.keys(BASIC_SETUP);
+    const [score, ...read] = await Promise.all([
+        // A score that cannot be read leaves its steps out. That is said (`partial`), and the list is then
+        // never "complete": it used to shrink to the steps that could be read and call those all done.
+        // silent: marked unread, so its steps are left out of the list, not counted as missing
+        getProtectionScore(guildId).catch(() => ({ grid: [], unread: true })),
+        // What the takeover plan, the form and /setup read for the same features: a row that was switched off
+        // again, or a ticket row with no category, is not "done" here while it is "to do" there.
+        ...keys.map((k) => isSetUp(BASIC_SETUP[k], guildId)),
     ]);
-    const basics = {
-        welcome: welcome ? !!welcome.row?.channel_id : null,
-        serverLog: log ? !!log.row?.log_channel_id && (log.row.enabled == null || truthy(log.row.enabled)) : null,
-        tickets: tickets ? Number(tickets.row?.n || 0) > 0 : null,
-        modLog: mod ? !!mod.row?.mod_log_channel_id : null,
-        automod: automod ? Number(automod.row?.n || 0) > 0 : null,
-    };
-    return buildChecklist({ grid: score.grid, basics });
+    const basics = Object.fromEntries(keys.map((k, i) => [k, read[i]]));
+    const list = buildChecklist({ grid: score.grid, basics });
+    const partial = !!score.unread || Object.values(basics).some((v) => v === null);
+    return partial ? { ...list, complete: false, partial: true } : list;
 }
 
-export default { RECOMMENDED, BASICS, PROTECTIONS, buildChecklist, getSetupChecklist };
+export default { RECOMMENDED, BASICS, PROTECTIONS, BASIC_SETUP, buildChecklist, getSetupChecklist };

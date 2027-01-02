@@ -50,11 +50,11 @@ export const QUESTIONS = Object.freeze([
     key: 'tree',
     section: 'Decisions',
     q: 'The tree',
-    why: 'We can read your tree live: it is called "Oak", it is 193ft tall, and we know who watered it last. '
+    why: 'We can read your tree live: its name, its height, and who watered it last. '
        + 'So starting over is a choice, not something forced on you.',
     options: [
-      { v: 'carry', label: 'Carry it over at 193ft', detail: 'Same tree, same height, nobody loses progress' },
-      { v: 'fresh', label: 'Start fresh from a sapling', detail: 'A clean 3ft start for everyone' },
+      { v: 'carry', label: 'Carry it over', detail: 'Same tree, same height, nobody loses progress' },
+      { v: 'fresh', label: 'Start fresh from a sapling', detail: 'A clean start for everyone' },
       { v: 'keep',  label: 'Leave the old bot', detail: 'Grow a Tree stays; we do not run a tree' },
     ],
     note: 'If you want a "natural disaster" story for the reset, tell us what to say.',
@@ -63,14 +63,12 @@ export const QUESTIONS = Object.freeze([
     key: 'owo',
     section: 'Decisions',
     q: 'Your OwO progress',
-    // Cowoncy WAS the one unrecoverable piece — a balance only exists in a channel if somebody runs
-    // `owo balance`, and nobody had. Now they have, so it is recovered: 1,671,101, read from OwO's
-    // own reply and already imported. Do not tell the owner it is lost; it is not.
-    why: 'All of it carries over. Level 29, your 30,491 XP, your three team animals at level 26 — and '
-       + 'your 1,671,101 cowoncy, which we read from OwO\'s own reply when you checked your balance. '
-       + 'Everyone else starts with 15,000 cowoncy so nobody begins on nothing.',
+    // A balance only exists in a channel when somebody has run `owo balance` there: it is read from OwO's
+    // own reply. Where nobody has, say so on the server's own form and do not call it lost.
+    why: 'Levels, XP and team animals carry over, and so does a cowoncy balance that OwO has shown in a channel. '
+       + 'Nobody begins on nothing.',
     options: [
-      { v: 'carry',  label: 'Carry it all over', detail: 'Level, XP, your team and your 1,671,101 cowoncy' },
+      { v: 'carry',  label: 'Carry it all over', detail: 'Level, XP, your team and your cowoncy' },
       { v: 'fresh',  label: 'Everyone starts fresh', detail: 'A clean slate for the whole server, you included' },
       { v: 'keep',   label: 'Leave OwO alone', detail: 'The real OwO stays; we do not run it' },
     ],
@@ -80,7 +78,7 @@ export const QUESTIONS = Object.freeze([
     key: 'spare_roles',
     section: 'Roles',
     q: 'Seven spare roles',
-    why: 'The tidy-up leaves 7 empty roles going spare. They would make good game or interest roles, but you know '
+    why: 'The tidy-up leaves empty roles going spare. They would make good game or interest roles, but you know '
        + 'what this server actually plays and we do not.',
     options: [
       { v: 'names',  label: "I'll name them", detail: 'Write them below and we will build a pick-a-role panel' },
@@ -132,7 +130,7 @@ export const QUESTIONS = Object.freeze([
     key: 'roles_ok',
     section: 'Roles',
     q: 'The role clean-up',
-    why: 'Renaming 21 empty duplicate roles into regions, timezones, colours and ping roles. Nothing with a person '
+    why: 'Renaming the empty duplicate roles into regions, timezones, colours and ping roles. Nothing with a person '
        + 'in it is touched, and nothing is deleted.',
     options: [
       { v: 'go',    label: 'Go ahead' },
@@ -153,9 +151,9 @@ export const QUESTIONS = Object.freeze([
   {
     key: 'sec_alt',
     section: 'Security',
-    q: 'The ALT role',
-    why: 'A role called ALT carries most of the admin powers (kick, ban, manage roles and channels) and sits on one '
-       + 'account. It may well be deliberate — you would know better than us.',
+    q: 'A role with administrator power on very few accounts',
+    why: 'A role that is not named like a staff role carries administrator power and sits on very few accounts. '
+       + 'It may well be deliberate — you would know better than us.',
     options: [
       { v: 'intended', label: "That's intentional", detail: 'Leave it alone' },
       { v: 'strip',    label: 'Strip its powers',   detail: 'It should not have those' },

@@ -90,6 +90,19 @@
                 </div>
                 <div class="cf-row-control"><select data-gives="everybody" id="vfUnverified" class="form-select"></select></div>
             </div>
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <span class="cf-row-label" id="cfk-vf-held-label">Cannot verify</span>
+                    <p class="cf-row-desc">Members with one of these roles cannot verify: they are told in private that a moderator is holding their verification, and the time limit and the unverified clean-up on this page leave them alone. A member who is verified already keeps that when given one of these roles, because taking roles away is for your staff to decide.</p>
+                </div>
+                <div class="cf-row-control">
+                    <div id="cfk-vf-held" class="cf-chips" role="group" aria-labelledby="cfk-vf-held-label"></div>
+                    <div class="cf-inline">
+                        <select id="cfk-vf-held-pick" class="form-select vf-pick" aria-label="Role to add"></select>
+                        <button type="button" class="btn btn-sm btn-secondary" id="cfk-vf-held-add">Add</button>
+                    </div>
+                </div>
+            </div>
 
             <div id="vfCaptchaBox">
                 <div class="cf-rows-head" id="vf-captcha-head">CAPTCHA rules</div>
@@ -690,6 +703,7 @@
   const $ = (id) => document.getElementById(id);
   let state = null;
   let bypass = [];
+  let heldRoles = [];   // roles that cannot verify, as picked (saved with the rest of the settings)
   let lastPreviewBody = null;
   let pollTimer = null;
   let exempt = [];
@@ -845,6 +859,9 @@
     options($('vfChannel'), channelList(), 'No channel', c.channelId);
     options($('vfVerified'), roleList(), 'Pick a role', c.verifiedRoleId);
     options($('vfUnverified'), roleList(), 'None', c.unverifiedRoleId);
+    // A role deleted in Discord is left out here, and the next save drops it.
+    heldRoles = (c.heldRoleIds || []).filter(id => state.guildRoles.some(r => r.id === id));
+    renderHeld();
     $('vfAttempts').value = c.attempts ?? state.defaults.attempts;
     $('vfWindow').value = c.windowMinutes ?? state.defaults.windowMinutes;
     $('vfWindowFmt').textContent = Number($('vfWindow').value) ? `= ${fmtMin($('vfWindow').value)}` : '';
@@ -863,7 +880,16 @@
     if (state.roles && state.roles.verified && state.roles.verified.deleted) warn.push('The saved verified role was deleted — pick another.');
     $('vfPermWarn').hidden = !warn.length;
     $('vfPermWarn').textContent = warn.join(' ');
-    for (const id of ['vfSave', 'vfPanel', 'cfk-vf-post-now']) $(id).disabled = !can();
+    for (const id of ['vfSave', 'vfPanel', 'cfk-vf-post-now', 'cfk-vf-held-add']) $(id).disabled = !can();
+  }
+  function renderHeld() {
+    const byId = new Map(state.guildRoles.map(r => [r.id, r]));
+    $('cfk-vf-held').replaceChildren(...(heldRoles.length ? heldRoles.map(id => el('span', { class: 'cf-chip' }, '@' + byId.get(id).name,
+      el('button', { type: 'button', class: 'cf-chip-remove', title: 'Remove', 'aria-label': 'Remove', onclick: () => { heldRoles = heldRoles.filter(x => x !== id); renderHeld(); } }, icon('fas fa-times'))))
+      : [el('span', { class: 'vf-muted', text: 'No roles. Everyone can verify.' })]));
+    // Any role can be on this list: the bot does not give it, so its place above or below the bot does not matter.
+    options($('cfk-vf-held-pick'), state.guildRoles.filter(r => !heldRoles.includes(r.id))
+      .map(r => ({ id: r.id, label: `@${r.name} (${r.members})`, kind: 'role', color: r.color || null })), 'Add a role', '');
   }
   function syncCaptchaBox() { $('vfCaptchaBox').style.opacity = $('vfMode').value === 'captcha' ? '1' : '.55'; }
 
@@ -1142,6 +1168,7 @@
       failAction: $('vfFail').value, timeoutMinutes: Number($('vfTimeout').value), failDm: $('vfDm').checked,
       channelId: $('vfChannel').value || null, unverifiedRoleId: $('vfUnverified').value || null,
       panelTitle: $('vfTitle').value, panelText: $('vfText').value, unverifiedKickDays: Number($('vfKickDays').value),
+      heldRoleIds: heldRoles,
     };
     if ($('vfVerified').value) body.verifiedRoleId = $('vfVerified').value;
     const c = state.config || {};
@@ -1150,7 +1177,17 @@
       const verb = { timeout: 'timed out', kick: 'kicked', ban: 'banned' }[body.failAction];
       if (!await CFDialog.ask('Act on members who fail the check?', 'Save it', { text: `Members who get ${body.attempts} codes wrong${limit} are ${verb}.`, danger: true })) return;
     }
-    act(() => post('/settings', body), (o) => `Saved. Verification: ${o.describe}.` + (c.messageId && c.mode !== body.mode ? ' Post the panel again so its wording matches.' : ''));
+    act(() => post('/settings', body), (o) => `Saved. Verification: ${o.describe}.` + (c.messageId && c.mode !== body.mode ? ' Post the panel again so its wording matches.' : '')
+      + (o.heldNotSaved ? ' The roles that cannot verify could not be saved yet. Try again in a few minutes.' : ''));
+  });
+  $('cfk-vf-held-add').addEventListener('click', () => {
+    const id = $('cfk-vf-held-pick').value;
+    if (!id || heldRoles.includes(id)) return;
+    if (id === $('vfVerified').value || id === $('vfUnverified').value) return showError('The verified and unverified roles cannot be on this list.');
+    if (heldRoles.length >= state.limits.maxHeld) return showError(`Up to ${state.limits.maxHeld} roles that cannot verify.`);
+    showError('');
+    heldRoles.push(id);
+    renderHeld();
   });
   for (const id of ['vfPanel', 'cfk-vf-post-now']) $(id).addEventListener('click', () => {
     const channelId = $('vfChannel').value || null;

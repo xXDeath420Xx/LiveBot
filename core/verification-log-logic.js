@@ -82,7 +82,7 @@ export const CATEGORY_LABEL = Object.freeze({ verification: 'Verification', prun
 const PILL = Object.freeze({
     verify_passed: ['Verified', 'ok'], verify_wrong: ['Wrong code', 'warn'], verify_failed: ['Failed', 'bad'],
     verify_expired: ['Timed out', 'bad'], verify_kicked: ['Kicked', 'bad'], verify_banned: ['Banned', 'bad'],
-    verify_timedout: ['Muted', 'bad'], verify_held: ['Held', 'neutral'],
+    verify_timedout: ['Muted', 'bad'], verify_held: ['Held', 'neutral'], verify_role_held: ['Held by role', 'neutral'],
     prune_kicked: ['Pruned', 'bad'], prune_logged: ['Logged', 'neutral'], prune_held: ['Held', 'neutral'],
     prune_inactive_kicked: ['Removed', 'bad'], prune_inactive_warned: ['Warned', 'warn'],
     prune_inactive_logged: ['Logged', 'neutral'], prune_inactive_held: ['Held', 'neutral'],

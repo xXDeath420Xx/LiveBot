@@ -406,6 +406,7 @@ export async function postOrientationMessage(client, guildId, channelId, { fresh
     // Cache misses are normal for channels nobody has spoken in since the last
     // restart. Falling straight to null here reported "failed to post" for a
     // channel that was perfectly fine.
+    // silent: a channel that cannot be fetched is one the guide cannot be posted in; the caller is told null.
     const channel = guild.channels.cache.get(channelId)
         || await guild.channels.fetch(channelId).catch(() => null);
     if (!channel || !channel.isTextBased?.()) return null;
@@ -422,6 +423,7 @@ export async function postOrientationMessage(client, guildId, channelId, { fresh
     if (oldMessageId) {
         const oldChannel = oldChannelId === channelId
             ? channel
+            // silent: without the old channel the old copy is left where it is and the new one is posted
             : (guild.channels.cache.get(oldChannelId) || await guild.channels.fetch(oldChannelId).catch(() => null));
 
         // A different target channel is an explicit "put it HERE". Editing the
@@ -435,7 +437,7 @@ export async function postOrientationMessage(client, guildId, channelId, { fresh
             // orientation embeds.
             if (oldChannel) {
                 await oldChannel.messages.delete(oldMessageId).catch(() => {
-                    // Already gone, or we lost access. Either way, post the new one.
+                    // silent: already gone, or we lost access. Either way, post the new one.
                 });
             }
         } else {
@@ -482,6 +484,7 @@ export async function moveOrientationMessage(client, guildId, { fromChannelId = 
     const guild = client?.guilds?.cache?.get(guildId);
     if (!guild) return { action: 'unavailable' };
     if (fromChannelId && messageId) {
+        // silent: (both lines) the old copy is tidied away when it can be; the move goes on either way
         const old = guild.channels.cache.get(fromChannelId) || await guild.channels.fetch(fromChannelId).catch(() => null);
         if (old?.messages) await old.messages.delete(messageId).catch(() => {});
     }
@@ -490,7 +493,10 @@ export async function moveOrientationMessage(client, guildId, { fromChannelId = 
         return { action: 'removed' };
     }
     await db.execute('UPDATE orientation_config SET message_id = NULL WHERE guild_id = ?', [guildId]);
-    const result = await post(client, guildId, toChannelId).catch(() => null);
+    const result = await post(client, guildId, toChannelId).catch((err) => {
+        logger.warn(`[Orientation] could not post the guide in ${guildId}: ${err.message}`);
+        return null;
+    });
     return { action: result ? 'posted' : 'failed', channelId: toChannelId };
 }
 
@@ -502,6 +508,132 @@ export function describeOrientationMove(result) {
         case 'removed': return ' The guide message was removed.';
         case 'unavailable': return ' The bot is not available right now, so the guide was not moved. Use /systems orientation post to post it.';
         default: return '';
+    }
+}
+
+/** A claim on the guide that has no message after this long was left behind (a crash, a failed post), and is free. */
+export const STALE_CLAIM_MINUTES = 5;
+const STALE = `updated_at < NOW() - INTERVAL ${STALE_CLAIM_MINUTES} MINUTE`;
+/** Discord's answers for "that message is not there" and "that channel is not there". */
+const NOT_THERE = new Set([10008, 10003]);
+
+/** The ids of our own bots, as far as this process knows them: a guide by any of them is ours. */
+function ourBots(client) {
+    const ids = new Set([client?.user?.id].filter(Boolean).map(String));
+    const all = global.botManager?.allClientValues?.() || global.botManager?.clients?.values?.() || [];
+    for (const c of all) if (c?.user?.id) ids.add(String(c.user.id));
+    return ids;
+}
+
+/** Is that message one of our guides (buildOrientationEmbed): by its author and the fixed parts of the embed. */
+function isGuide(message, ours) {
+    const embed = message?.embeds?.[0];
+    const e = embed?.data ?? embed;
+    return !!e && ours.has(String(message.author?.id)) && / — Server Guide$/.test(e.author?.name ?? '') && /^Use \/help for the full command list/.test(e.footer?.text ?? '');
+}
+
+/**
+ * A guide of ours that is in the channel already, or null. A post whose record could not be written leaves
+ * one behind: it is put on record again and not posted a second time.
+ */
+async function guideAlreadyIn(client, channel) {
+    if (!channel?.messages?.fetch) return null;
+    try {
+        const recent = await channel.messages.fetch({ limit: 50 });
+        const ours = ourBots(client);
+        return [...recent.values()].find((m) => isGuide(m, ours)) ?? null;
+    } catch (err) {
+        logger.debug(`[Orientation] ${channel.guildId ?? channel.guild?.id}: #${channel.name} could not be read for an existing guide: ${err.message}`);
+        return null;
+    }
+}
+
+/** The recorded guide message: 'there', 'gone' (Discord says so, or its channel is gone), or 'unknown'. */
+async function recordedGuide(guild, row) {
+    let channel = guild.channels.cache.get(row.channel_id);
+    if (!channel) {
+        try { channel = await guild.channels.fetch(row.channel_id); } catch (err) { if (!NOT_THERE.has(Number(err?.code))) return 'unknown'; }
+        if (!channel) return 'gone';
+    }
+    try {
+        await channel.messages.fetch(row.message_id);
+        return 'there';
+    } catch (err) {
+        return NOT_THERE.has(Number(err?.code)) ? 'gone' : 'unknown';
+    }
+}
+
+/**
+ * The guide when a bot joins a server, or finds itself in one when the process starts: one for a server.
+ *
+ * events/guildCreate.js called postOrientationMessage for every server at every start. That edits the guide in
+ * place, and posts a new one whenever the edit fails: for a guide another of our bots wrote (a server with two
+ * of them got a second guide at each start), after any failed request, and in another channel when the one it
+ * would choose today is not the one the guide is in.
+ *
+ * Now a guide is posted only where there is none to keep:
+ *   - no record: the first one;
+ *   - a record whose message is gone, when the bot was really added again (`rejoin`): a new one. At a plain
+ *     start the record is left as it is;
+ *   - a record with no message that is older than STALE_CLAIM_MINUTES: a claim that was never finished.
+ * Whoever changes the record first posts, so two bots or two processes that start together post one. And
+ * before posting, the channel is searched for a guide of ours that is there already.
+ *
+ * → { action: 'kept' }              a guide is on record (or being posted): brought up to date, nothing posted
+ * → { action: 'posted', channel }   a new one
+ * → { action: 'found', channel }    one that was in the channel already is on record again
+ * → { action: 'none' }              no channel to post in
+ */
+export async function orientationOnJoin(client, guild, { rejoin = false } = {}) {
+    const [rows] = await pool.execute(
+        `SELECT channel_id, message_id, (message_id IS NULL AND ${STALE}) AS stale FROM orientation_config WHERE guild_id = ?`, [guild.id]);
+    const row = rows[0];
+    const usable = (ch) => (ch && ch.type === ChannelType.GuildText && ch.permissionsFor(guild.members.me)?.has(PermissionsBitField.Flags.SendMessages) ? ch : null);
+    let channel;
+    let claim;
+
+    if (row?.message_id) {
+        const state = rejoin ? await recordedGuide(guild, row) : 'kept';
+        if (state !== 'gone') {
+            if (state !== 'unknown') await updateOrientationMessage(client, guild.id);
+            return { action: 'kept' };
+        }
+        channel = findSuitableChannel(guild);
+        if (!channel) return { action: 'none' };
+        // The record is emptied only if it still names the message that is gone.
+        [claim] = await pool.execute(
+            'UPDATE orientation_config SET channel_id = ?, message_id = NULL, updated_at = NOW() WHERE guild_id = ? AND message_id = ?', [channel.id, guild.id, row.message_id]);
+    } else if (row) {
+        if (!Number(row.stale)) return { action: 'kept' };
+        // The channel somebody chose for it, while the bot can still write there.
+        channel = usable(guild.channels.cache.get(row.channel_id)) ?? findSuitableChannel(guild);
+        if (!channel) return { action: 'none' };
+        [claim] = await pool.execute(
+            `UPDATE orientation_config SET channel_id = ?, updated_at = NOW() WHERE guild_id = ? AND message_id IS NULL AND ${STALE}`, [channel.id, guild.id]);
+    } else {
+        channel = findSuitableChannel(guild);
+        if (!channel) return { action: 'none' };
+        [claim] = await pool.execute(
+            'INSERT IGNORE INTO orientation_config (guild_id, channel_id, message_id) VALUES (?, ?, NULL)', [guild.id, channel.id]);
+    }
+    if (claim?.affectedRows !== 1) return { action: 'kept' };
+
+    try {
+        const there = await guideAlreadyIn(client, channel);
+        if (there) {
+            await pool.execute('UPDATE orientation_config SET channel_id = ?, message_id = ? WHERE guild_id = ?', [channel.id, there.id, guild.id]);
+            await updateOrientationMessage(client, guild.id);
+            return { action: 'found', channel: channel.name };
+        }
+        const posted = await postOrientationMessage(client, guild.id, channel.id);
+        if (!posted) throw new Error(`#${channel.name} could not be used`);
+        return { action: 'posted', channel: channel.name };
+    } catch (err) {
+        // Not finished: the claim goes, so the next join or start tries again. If even that fails, the claim
+        // is free again after STALE_CLAIM_MINUTES.
+        await pool.execute('DELETE FROM orientation_config WHERE guild_id = ? AND message_id IS NULL', [guild.id])
+            .catch((e) => logger.warn(`[Orientation] ${guild.id}: the guide was not posted and its empty record could not be removed: ${e.message}`));
+        throw err;
     }
 }
 
@@ -574,7 +706,7 @@ export function startOrientationRefreshWatcher({ dir = new URL('../data/requests
         try { await fs.access(req); } catch { return; }
         busy = true;
         try {
-            await fs.unlink(req).catch(() => {});
+            await fs.unlink(req).catch(() => {});   // silent: a request file that is already gone was taken by another process
             const result = await refreshAllOrientationMessages();
             await fs.writeFile(new URL('orientation-refresh-all.result.json', dir), JSON.stringify({ ...result, finishedAt: new Date().toISOString() }, null, 2));
         } catch (err) {

@@ -159,7 +159,8 @@
   #takeoverPage .to-owner img { width: 26px; height: 26px; border-radius: 50%; }
   #takeoverPage .to-owner b { color: var(--cf-text); font-weight: 600; }
 
-  #takeoverPage #toExecConfirm { width: auto; flex: 0 1 18rem; min-width: 0; margin: 0; }
+  #takeoverPage #toExecConfirm, #takeoverPage #cfk-to-exec-waive-ack { width: auto; flex: 0 1 18rem; min-width: 0; margin: 0; }
+  #takeoverPage #cfk-to-exec-waive-ack[hidden] { display: none; }
 
   @media (max-width: 640px) {
     #takeoverPage .to-pad, #takeoverPage .to-list > *, #takeoverPage .to-bot-head, #takeoverPage .to-bot-body,
@@ -169,7 +170,7 @@
     #takeoverPage .to-list:not(:has(> *)) { padding: var(--cf-4); }
     #takeoverPage .cf-section-actions { width: 100%; }
     #takeoverPage .cf-section-actions > .btn, #takeoverPage .cf-section-actions > select { flex: 1 1 auto; max-width: none; }
-    #takeoverPage .to-retire .form-control, #takeoverPage #toExecConfirm { flex: 1 1 100%; min-height: 44px; }
+    #takeoverPage .to-retire .form-control, #takeoverPage #toExecConfirm, #takeoverPage #cfk-to-exec-waive-ack { flex: 1 1 100%; min-height: 44px; }
     #takeoverPage .to-retire .btn { flex: 1 1 auto; justify-content: center; }
     #takeoverPage .to-opt-why { padding-left: 0; }
     #takeoverPage .to-copy { margin: var(--cf-2) 0 0; }
@@ -189,6 +190,7 @@
     </div>
 
     <div id="toError" class="cf-notice is-bad" role="alert" hidden></div>
+    <div id="cfk-to-scanfirst" class="cf-notice" role="status" hidden>A scan comes first. Under "Scan the server", press "Start scan". The steps below fill in from what it finds.</div>
 
     <!-- Phase 1: scan -->
     <section class="cf-section" aria-labelledby="to-scan-title">
@@ -368,6 +370,7 @@
             <div class="to-retire to-retire-waive" id="toExecGo" hidden>
                 <span class="to-waive">Ready to run for real?</span>
                 <input type="text" class="form-control" placeholder="Type: <%= guild.name %>" id="toExecConfirm" aria-label="Type the server name to confirm" autocomplete="off">
+                <input type="text" class="form-control to-input-sm" placeholder="Type: SKIP SOAK" id="cfk-to-exec-waive-ack" aria-label="Type SKIP SOAK to skip the 24-hour soak" autocomplete="off" hidden>
                 <button type="button" class="btn btn-danger" id="toExecRun">Run the takeover</button>
                 <span class="to-muted" id="toExecStatus" role="status"></span>
             </div>
@@ -382,6 +385,10 @@
   const guildId = root.dataset.guildId;
   const guildName = root.dataset.guildName;
   const api = (p) => `/api/guilds/${guildId}/takeover${p}`;
+  // A webhook is listed by its name, and a name can hold "#", "/" or a quote: safe in an address, and in a selector.
+  const inUrl = (id) => encodeURIComponent(id);
+  const inAttr = (id) => String(id).replace(/["\\]/g, '\\$&');
+  const bodyOf = (id) => root.querySelector(`[data-body="${inAttr(id)}"]`);
   const $ = (id) => document.getElementById(id);
   // Page tone names (ok / no / warn / ask / rdy / seq / off) as kit chip tones.
   const chipTone = (c) => ({ ok: 'is-ok', yes: 'is-ok', no: 'is-bad', warn: 'is-warn', ask: 'is-warn', rdy: 'is-info' })[c] || '';
@@ -411,7 +418,13 @@
 
   async function req(url, options) {
     const res = await fetch(url, { credentials:'same-origin', headers:{ 'Content-Type':'application/json' }, ...options });
+    // silent: an answer that is not JSON is read as an empty one; the status below still decides what is said.
     const body = await res.json().catch(() => ({}));
+    // The bot has left this server (or was removed from it). Said as that, on this page and once: it was
+    // "Bot is not in this server" over seven boxes that each said they could not load.
+    if (res.status === 403 && (body.code === 'bot_not_in_server' || body.error === 'Bot is not in this server')) {
+      throw Object.assign(new Error('The bot is no longer in this server, so nothing on this page can be loaded or changed. Add the bot to the server again to go on. What was saved here is kept for now.'), { botGone: true });
+    }
     if (!res.ok) throw new Error(body.error || `Request failed (${res.status})`);
     return body;
   }
@@ -443,6 +456,8 @@
     if (b.coverage === 'self') return '<span class="cf-chip is-ok">this is our bot</span>';
     if (b.coverage === 'system') return '<span class="cf-chip">Discord system — not a bot</span>';
     if (b.retired) return '<span class="cf-chip is-ok">retired</span>';
+    // Gone is gone, whatever it was: nothing to remove, so nothing to check.
+    if (b.kind === 'bot' && !b.present) return '<span class="cf-chip">left the server — nothing to remove</span>';
     // Not in the catalog, but its own messages say what it did — and we have every one of those jobs.
     if (!b.known && b.inferred?.length) {
       return `<span class="cf-chip is-ok">not on our list — from what it posted, we cover: ${esc(b.inferred.map(f => f.label).join(', '))}</span>`;
@@ -510,6 +525,8 @@
   // The last-loaded evidence per bot. A family tick needs the template ids it stands for, and
   // re-fetching them on every click would make ticking a 174-shape family feel broken.
   const evidence = new Map();
+  // The last removal check per bot, so a confirmation names what the check itself is waiting for.
+  const verdicts = new Map();
 
   // The latest request per bot. An older answer that arrives late is dropped, so it cannot undo a tick.
   const asked = new Map();
@@ -546,24 +563,28 @@
 
   async function openBot(botId) {
     const turn = nextTurn(botId);
-    const box = () => root.querySelector(`[data-body="${botId}"]`);
+    const box = () => bodyOf(botId);
     // Only an empty box says it is loading. One that is filled stays readable until the new answer is here.
     if (!box().querySelector('.to-actions')) box().innerHTML = 'Loading evidence…';
 
     const bot = state.bots.find(b => b.bot_id === botId);
     const [tpl, gates] = await Promise.all([
-      req(api(`/bots/${botId}/templates`)),
-      bot.kind === 'bot' && bot.present ? req(api(`/bots/${botId}/gates`)).catch(e => ({ error: e.message })) : null,
+      req(api(`/bots/${inUrl(botId)}/templates`)),
+      // Only something that could be removed has checks: a member that is here, and not ours, Discord's or kept.
+      bot.kind === 'bot' && bot.present && !['self', 'system', 'none'].includes(bot.coverage)
+        ? req(api(`/bots/${inUrl(botId)}/gates`)).catch(e => ({ error: e.message })) : null,
     ]);
 
     const body = box();
     if (asked.get(botId) !== turn || !body) return;
 
     evidence.set(botId, tpl);
+    if (gates && !gates.error) verdicts.set(botId, gates);
     const templates = renderCustomCommands(tpl) + renderFamilies(botId, tpl);
 
     const gateHtml = !gates ? '' : gates.error
       ? `<div class="to-muted">${esc(gates.error)}</div>`
+      : gates.state && gates.state !== 'candidate' ? `<div class="to-muted">${esc(gates.note)}</div>`
       : `<h4 class="to-h">Removal gates</h4>` +
         gates.gates.map(g => `
           <div class="to-gate">
@@ -671,6 +692,8 @@
   function retireBox(gates, bot) {
     if (!state.isOwner) return '<div class="to-muted to-mt">Only the server owner can remove a bot.</div>';
     if (bot.retired) return '';
+    // Kept, gone, ours or a webhook's name: nothing to remove, so no button, not a "Blocked" one.
+    if (gates.state && gates.state !== 'candidate') return '';
 
     const ack = bot.holdsData && !gates.gates.find(g => g.id === 'data')?.pass
       ? `<button type="button" class="btn btn-sm btn-secondary" data-ack="${bot.bot_id}">I exported ${esc(bot.holdsData.what)}</button>` : '';
@@ -678,7 +701,8 @@
     // The parts no machine can verify. Its own button, with the features named, so nobody confirms
     // a thing they have not read.
     const parity = gates.gates.find(g => g.id === 'parity');
-    const handSet = parity && parity.pass !== true && /cannot be checked automatically/.test(parity.detail || '')
+    // The check itself says when it waits for a person (`byHand`); its wording is not read for that.
+    const handSet = parity && parity.pass !== true && parity.byHand
       ? `<button type="button" class="btn btn-sm btn-secondary" data-parityack="${bot.bot_id}">I set these up myself</button>` : '';
 
     // Is the 24h soak the ONLY thing standing in the way? Every other gate — the ones that prove we
@@ -771,7 +795,7 @@
   const STATUS_META = {
     done:          { cls:'ok',   text:'done' },
     ready:         { cls:'rdy',  text:'ready to apply' },
-    sequenced:     { cls:'seq',  text:'after OwO removal' },
+    sequenced:     { cls:'seq',  text:'after the old bot is removed' },
     deliberate:    { cls:'seq',  text:'deliberate action' },
     'needs-input': { cls:'warn', text:'needs your input' },
     'no-op':       { cls:'ok',   text:'no setup needed' },
@@ -806,11 +830,12 @@
    */
   function renderDecisions(d) {
     const box = $('toDecisions');
-    if (!d) { box.hidden = true; return; }
+    // Nothing was asked yet (no finished scan): there is nothing to sum up, and "0% answered" would be about nothing.
+    const asked = d ? d.questions.total + d.catalogue.total : 0;
+    if (!d || !asked) { box.hidden = true; return; }
     box.hidden = false;
 
-    const pct = Math.round(((d.questions.answered + d.catalogue.answered)
-      / (d.questions.total + d.catalogue.total)) * 100);
+    const pct = asked ? Math.round(((d.questions.answered + d.catalogue.answered) / asked) * 100) : 0;
     const head = d.complete
       ? `<span class="good">Answered in full.</span>`
       : `<span class="warn">${pct}% answered</span> — ${d.questions.answered}/${d.questions.total} questions, `
@@ -900,8 +925,15 @@
 
     // Questions are generated from this server's own scan. No scan yet → nothing to ask about.
     if (d.scanned === false) {
-      $('toQ').innerHTML = `<div class="to-q no"><div class="to-qa waiting">This server hasn’t been scanned yet — `
-        + `run the full scan above and the questions will be built from what it finds.</div></div>`;
+      // Why there are none, in the words of the scan's own state: "not scanned yet" was said of a server whose scan
+      // was still reading, and of one whose scan had been stopped.
+      const why = d.scanState === 'running'
+        ? 'The scan is still reading this server. The questions are built from what it finds, once it ends.'
+        : d.scanState === 'cancelled' || d.scanState === 'failed'
+          ? `The last scan did not finish (it ${d.scanState === 'failed' ? 'failed' : 'was cancelled'}), and the questions are built from a finished one. `
+            + 'Under "Scan the server", press "Resume" if it is offered, or "Start scan".'
+          : 'This server has not been scanned yet. Under "Scan the server", press "Start scan": the questions are built from what it finds.';
+      $('toQ').innerHTML = `<div class="to-q no"><div class="to-qa waiting">${esc(why)}</div></div>`;
       $('toQ').classList.remove('to-muted');
       return;
     }
@@ -1108,13 +1140,20 @@
     btnApprove.hidden = approved;
     btnDerive.textContent = 'Read it again';
 
+    // The numbers of the reading, when they were kept. Never a "?" in the place of a number.
+    const n = (v) => (Number.isFinite(Number(v)) && v !== null && v !== '' ? Number(v).toLocaleString() : null);
+    const [msgs, chans] = [n(p.stats?.messagesRead), n(p.stats?.channelsRead)];
     let html = `<div class="to-qsum"><span id="toProfileState">${profileState(approved)}</span>
-      Read ${p.stats?.messagesRead ?? '?'} messages across ${p.stats?.channelsRead ?? '?'} channels.</div>`;
+      ${msgs !== null && chans !== null ? `Read ${msgs} message(s) across ${chans} channel(s).` : ''}</div>`;
+    // A scan newer than this reading: said, with what to do. An approved profile is not read again by itself.
+    if (p.stale) {
+      html += `<div class="to-q warn" id="cfk-to-profile-stale"><div class="to-qa">The server was scanned after this was read, so this may be out of date.
+        Press "Read it again" to bring it up to date.${approved ? ' It will need to be approved again.' : ''}</div></div>`;
+    }
 
     // Review list first. These are the fields that will be wrong.
     html += `<div id="toReview">${reviewHtml(d.review)}</div>`;
 
-    html += `<div class="to-qsec">What it found</div>`;
     const rows = [
       ['Streamer',        p.streamers,        v => v.length ? v.map(s => esc(`${s.platform}/${s.username}${s.pingRoleId === 'everyone' ? ' (@everyone)' : ''}`)).join(', ') : '—'],
       ['Role panels',     p.panels,           renderPanels],
@@ -1124,7 +1163,18 @@
       ['Emoji to upload', p.platformEmoji,    v => v.length ? v.map(e => esc(e.name)).join(', ') : 'none needed'],
       ['Spare roles',     p.roleHygiene,      v => `${v.duplicates.length} empty duplicate(s), ${v.empty.length} other empty`],
     ];
-    for (const [label, f, fmt] of rows) {
+    // Did the reading find anything at all? A list of seven dashes reads as a page that did not load.
+    const holds = (v) => (Array.isArray(v) ? v.length > 0 : v && typeof v === 'object' ? Object.values(v).some(holds) : !!v);
+    const found = rows.filter(([, f]) => f && holds(f.value));
+    if (!found.length) {
+      // What the reading could not cover is said with it: "nothing" is only as good as what was read.
+      const gaps = rows.map(([, f]) => String(f?.evidence ?? '')).map((e) => e.slice(e.indexOf('Not everything was read'))).find((e) => e.startsWith('Not everything was read')) ?? '';
+      html += `<div class="to-q" id="cfk-to-profile-none"><div class="to-qa">The reading found nothing to carry over: no streamer, no role panels, no custom commands and no spare roles.</div>
+        ${gaps ? `<div class="to-qwhen">${esc(gaps)}</div>` : ''}</div>`;
+    } else {
+      html += `<div class="to-qsec">What it found</div>`;
+    }
+    for (const [label, f, fmt] of found.length ? rows : []) {
       if (!f) continue;
       const [cls, conf] = CONF[f.confidence] ?? ['warn', f.confidence];
       html += `<div class="to-q ${cls === 'ok' ? 'yes' : cls}">
@@ -1160,21 +1210,23 @@
       showError('');
       state = await req(api('/'));
       renderOwner(state.owner);
+      // Said once, at the top, while no scan has run to its end: the sections below are empty until then.
+      $('cfk-to-scanfirst').hidden = state.scan?.status === 'complete' || state.scanning;
       renderScan(state);
       renderBots(state);
 
       // Not while somebody is choosing a role in it.
-      req(api('/profile')).then((d) => { if (!$('toProfile').querySelector('.to-opt select')) renderProfile(d); }).catch(() => {
-        $('toProfile').textContent = 'Could not load the profile.';
+      req(api('/profile')).then((d) => { if (!$('toProfile').querySelector('.to-opt select')) renderProfile(d); }).catch((err) => {
+        $('toProfile').textContent = err.botGone ? 'The bot is not in this server.' : 'Could not load the profile.';
       });
 
-      req(api('/catalogue')).then(d => renderCatalogue(d.items)).catch(() => {
-        $('toCat').textContent = 'Could not load what they asked for.';
+      req(api('/catalogue')).then(d => renderCatalogue(d.items)).catch((err) => {
+        $('toCat').textContent = err.botGone ? 'The bot is not in this server.' : 'Could not load what they asked for.';
       });
 
       // Independent of the scan — the answers exist whether or not anyone has scanned anything.
-      req(api('/questionnaire')).then(renderQuestionnaire).catch(() => {
-        $('toQ').textContent = 'Could not load the answers.';
+      req(api('/questionnaire')).then(renderQuestionnaire).catch((err) => {
+        $('toQ').textContent = err.botGone ? 'The bot is not in this server.' : 'Could not load the answers.';
       });
 
       if (state.scanning && !poll) poll = setInterval(load, 3000);
@@ -1182,10 +1234,13 @@
       if (!state.scanning) await refreshOpen();
     } catch (err) {
       showError(err.message);
+      if (err.botGone && poll) { clearInterval(poll); poll = null; }
       // First load failed: the panels still show their loading rows, so say they could not load.
       root.querySelectorAll('.cf-state--loading').forEach((el) => {
-        el.outerHTML = '<div class="cf-state cf-state--error cf-state--compact"><p class="cf-state-title">Could not load</p>'
-          + '<p class="cf-state-text">Reload the page to try again.</p></div>';
+        el.outerHTML = err.botGone
+          ? '<div class="cf-state cf-state--compact"><p class="cf-state-title">The bot is not in this server</p></div>'
+          : '<div class="cf-state cf-state--error cf-state--compact"><p class="cf-state-title">Could not load</p>'
+            + '<p class="cf-state-text">Reload the page to try again.</p></div>';
       });
     }
   }
@@ -1221,7 +1276,9 @@
     try { await req(api('/scan'), { method:'POST', body: JSON.stringify({ depth: $('toDepth').value }) }); await load(); }
     catch (err) { showError(err.message); }
   });
-  $('toCancel').addEventListener('click', async () => { await req(api('/scan/cancel'), { method:'POST' }); await load(); });
+  $('toCancel').addEventListener('click', async () => {
+    try { await req(api('/scan/cancel'), { method:'POST' }); await load(); } catch (err) { showError(err.message); }
+  });
   $('toResume').addEventListener('click', async () => {
     try { await req(api('/scan/resume'), { method:'POST' }); await load(); } catch (err) { showError(err.message); }
   });
@@ -1284,7 +1341,7 @@
 
     const auto = e.target.closest('[data-auto]');
     if (auto) {
-      try { const r = await req(api(`/bots/${auto.dataset.auto}/auto-attribute`), { method:'POST' });
+      try { const r = await req(api(`/bots/${inUrl(auto.dataset.auto)}/auto-attribute`), { method:'POST' });
         await openBot(auto.dataset.auto);
         if (r.remaining) showError(`${r.remaining} template(s) still need a human. Tick the ones we cover.`);
       } catch (err) { showError(err.message); }
@@ -1294,7 +1351,7 @@
     const ack = e.target.closest('[data-ack]');
     if (ack) {
       if (!await CFDialog.ask('Has the data been exported?', 'It has been exported', { text: 'This cannot be made good once the bot is removed.', keep: 'Not yet' })) return;
-      try { await req(api(`/bots/${ack.dataset.ack}/extraction-ack`), { method:'POST' }); await openBot(ack.dataset.ack); }
+      try { await req(api(`/bots/${inUrl(ack.dataset.ack)}/extraction-ack`), { method:'POST' }); await openBot(ack.dataset.ack); }
       catch (err) { showError(err.message); }
       return;
     }
@@ -1302,12 +1359,12 @@
     const pack = e.target.closest('[data-parityack]');
     if (pack) {
       const botId = pack.dataset.parityack;
-      const detail = root.querySelector(`[data-body="${botId}"]`)?.textContent ?? '';
-      const named = (detail.match(/"([a-z_]+)"/g) || []).map(x => x.replace(/"/g, ''));
+      const named = verdicts.get(botId)?.unverifiable ?? [];
       if (!await CFDialog.ask('Have you set these up yourself?', 'I have set them up', { text: (named.join(', ') || 'The features nobody can check from here.')
         + '\n\nThis is kept with your name, and it lets the removal go on.', keep: 'Not yet' })) return;
       try {
-        await req(api(`/bots/${botId}/parity-ack`), { method: 'POST', body: JSON.stringify({ features: named }) });
+        // The server works out what is being confirmed from its own check; nothing read off this page is sent.
+        await req(api(`/bots/${inUrl(botId)}/parity-ack`), { method: 'POST' });
         await openBot(botId);
       } catch (err) { showError(err.message); }
       return;
@@ -1316,12 +1373,12 @@
     const rm = e.target.closest('[data-retire]');
     if (rm) {
       const botId = rm.dataset.retire;
-      const confirmEl = root.querySelector(`[data-confirm="${botId}"]`);
-      const status = root.querySelector(`[data-rstatus="${botId}"]`);
+      const confirmEl = root.querySelector(`[data-confirm="${inAttr(botId)}"]`);
+      const status = root.querySelector(`[data-rstatus="${inAttr(botId)}"]`);
 
       // The soak waiver, if this bot is showing one and the owner engaged it.
-      const waiveBox = root.querySelector(`[data-waive="${botId}"]`);
-      const waiveAckEl = root.querySelector(`[data-waiveack="${botId}"]`);
+      const waiveBox = root.querySelector(`[data-waive="${inAttr(botId)}"]`);
+      const waiveAckEl = root.querySelector(`[data-waiveack="${inAttr(botId)}"]`);
       const waiving = !!waiveBox?.checked;
 
       const prompt = waiving
@@ -1335,7 +1392,7 @@
 
       rm.disabled = true;
       try {
-        const r = await req(api(`/bots/${botId}/retire`), { method:'POST', body: JSON.stringify(body) });
+        const r = await req(api(`/bots/${inUrl(botId)}/retire`), { method:'POST', body: JSON.stringify(body) });
         status.textContent = `Removed via ${r.method}${r.verdict?.soakWaived ? ' (soak waived)' : ''}.`;
         await load();
       } catch (err) { status.textContent = err.message; status.classList.add('to-bad'); rm.disabled = false; }
@@ -1356,7 +1413,7 @@
       ticking++;
       nextTurn(botId);
       try {
-        await req(api(`/bots/${botId}/attribute-family`), {
+        await req(api(`/bots/${inUrl(botId)}/attribute-family`), {
           method: 'POST',
           body: JSON.stringify({
             templateIds: f.templateIds,
@@ -1422,11 +1479,12 @@
            ${order.length} action(s) would run, checked against the live gates.</div>`
       : `<div class="to-sum"><strong class="good">Takeover run — ${r.willRunCount} action(s) completed.</strong>
            Anything marked SKIPPED was refused by a gate and left exactly as it was.</div>`)
-      + (rows || '<div class="to-muted">Nothing to do — every bot we replace is already gone.</div>')
+      + (rows || '<div class="to-muted">Nothing to remove: no bot in this server is one we replace.</div>')
       + extra;
 
-    // Only offer the live run once a dry run has actually been read.
-    $('toExecGo').hidden = !r.dryRun || !order.length;
+    // Only offer the live run once a dry run has actually been read, and only when it would do something:
+    // with every action refused, the button ran a takeover that changed nothing.
+    $('toExecGo').hidden = !r.dryRun || !r.willRunCount;
 
     // Offer the waiver only when the soak is genuinely what is holding things up. Showing it when
     // the blockers are real ones would invite ticking it and expecting a different answer.
@@ -1502,7 +1560,10 @@
     finally { b.disabled = false; b.textContent = 'Set these up'; }
   });
 
-  $('toSoak').addEventListener('change', () => $('toDry').click());
+  // The phrase is asked for only while the box is ticked, and the server refuses the run without it.
+  const showWaiveAck = () => { $('cfk-to-exec-waive-ack').hidden = !$('toSoak').checked; };
+  $('toSoak').addEventListener('change', () => { showWaiveAck(); $('toDry').click(); });
+  showWaiveAck();
 
   $('toExecRun').addEventListener('click', async () => {
     const confirmEl = $('toExecConfirm');
@@ -1520,6 +1581,7 @@
           dryRun: false,
           confirm: confirmEl.value,
           overrideSoak: $('toSoak').checked,
+          acknowledgeSoakWaiver: $('cfk-to-exec-waive-ack').value,
         }),
       });
       renderExec(r);

@@ -61,6 +61,7 @@ export default {
         'Staff and members on the **Protection settings** allowlist are never kicked, banned or timed out by verification.',
         'The wrong-code count and the time limit only apply in CAPTCHA mode. In I agree mode nobody can fail.',
         '**Remove members still unverified after** (0 means never, up to 365 days) only works when an **Unverified role** is set. The check runs once a day.',
+        'A member with a role listed under **Cannot verify** is told in private that a moderator is holding their verification. They are not given the Verified role, no wrong code is counted, and the time limit and **Remove members still unverified after** leave them alone. Somebody who is verified already keeps that when they are given such a role.',
         '`/systems verification status` shows the settings, the last 30 days and the verification rate.',
         'The **Verification** switch on the **Join gate and anti-nuke** page is the same setting as the switch at the top of the Verification page.',
     ],

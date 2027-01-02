@@ -1,6 +1,6 @@
 <%#
-  Confessions: the channel, approval switch and review channel (JSON POST confessions/config),
-  the review queue (approve / reject) and the latest decisions, loaded from GET confessions.
+  Confessions: the channel, approval switch, review channel and reviewer roles (JSON POST confessions/config),
+  the review queue (approve, approve with a content warning, reject) and the latest decisions, loaded from GET confessions.
   Built on the settings-row kit (cf-settings.css); ids, field names and script hooks unchanged.
 %>
 
@@ -64,6 +64,18 @@
                         </select>
                     </div>
                 </div>
+                <div class="cf-row cf-row--sub cf-row--wide">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="cfk-reviewers">Who can review</label>
+                        <p class="cf-row-desc" id="cfk-reviewers-desc">Members with any of these roles can use the buttons in the review channel without Manage Server. Reviewers decide from the review channel: the roles do not open this page or show who sent a confession. With none chosen, only Manage Server and bot manager roles can.</p>
+                        <p class="cf-row-desc" id="cfk-reviewers-note" role="status" hidden></p>
+                    </div>
+                    <div class="cf-row-control">
+                        <select id="cfk-reviewers" class="form-select" multiple size="6" aria-describedby="cfk-reviewers-desc cfk-reviewers-note">
+                            <%- include('../kit/_pick-options', { items: ((typeof roles !== 'undefined' && roles) || []).filter((r) => r.managed !== true && String(r.id) !== String(guild.id)), selected: null, kind: 'role', empty: null }) %>
+                        </select>
+                    </div>
+                </div>
                 <div class="cf-row">
                     <div class="cf-row-text">
                         <label class="cf-row-label" for="cfs-min-length">Length</label>
@@ -97,7 +109,7 @@
         <header class="cf-section-head">
             <div>
                 <h2 class="cf-section-title" id="cfs-pending-title">Waiting for review <span id="cfs-pending-count"></span></h2>
-                <p class="cf-section-desc">Approve to post a confession, or reject it.</p>
+                <p class="cf-section-desc">Approve to post a confession, approve with a warning to post it with its text hidden until a member clicks it, or reject it.</p>
             </div>
         </header>
         <div class="cf-rows" id="pending-confessions">
@@ -137,6 +149,8 @@ async function loadConfessions() {
             document.getElementById('cfs-max-length').value = data.config.max_length || 1000;
             document.getElementById('cfs-cooldown').value = data.config.cooldown_minutes ?? 5;
         }
+        cfkShowReviewers(data.reviewerRoles);
+        window.cfkWarningMax = Number(data.warningMax) || 60;
         cfsSyncReview();
         const waiting = Array.isArray(data.pendingConfessions) ? data.pendingConfessions.length : 0;
         document.getElementById('cfs-pending-count').textContent = waiting ? '(' + waiting + ')' : '';
@@ -181,6 +195,8 @@ function renderConfessions(box, list, pending, emptyTitle) {
         if (!pending) {
             const ok = confession.approved === 1;
             meta.append(confessionEl('span', `cf-pill ${ok ? 'is-ok' : 'is-bad'}`, ok ? 'Approved' : 'Rejected'));
+            // The warning is what a reviewer typed: text only, like the confession.
+            if (ok && confession.content_warning) meta.append(confessionEl('span', 'cf-pill is-warn', `Warning: ${confession.content_warning}`));
         }
         main.append(meta);
         row.append(main);
@@ -200,21 +216,44 @@ function renderConfessions(box, list, pending, emptyTitle) {
             const approve = confessionEl('button', 'btn btn-sm btn-primary', 'Approve');
             approve.type = 'button';
             approve.addEventListener('click', () => approveConfession(id));
+            const warn = confessionEl('button', 'btn btn-sm btn-secondary', 'Approve with warning');
+            warn.type = 'button';
+            warn.addEventListener('click', () => approveWithWarning(id));
             const reject = confessionEl('button', 'btn btn-sm btn-danger', 'Reject');
             reject.type = 'button';
             reject.addEventListener('click', () => rejectConfession(id));
-            actions.append(approve, reject);
-            buttons += 2;
+            actions.append(approve, warn, reject);
+            buttons += 3;
         }
         if (buttons) row.append(actions);
         return row;
     }));
 }
 
-// The review channel only matters while approval is required.
+// The review channel and its reviewers only matter while approval is required.
 function cfsSyncReview() {
-    const row = document.getElementById('mod-channel').closest('.cf-row');
-    if (row) row.hidden = !document.getElementById('require-approval').checked;
+    for (const id of ['mod-channel', 'cfk-reviewers']) {
+        const row = document.getElementById(id).closest('.cf-row');
+        if (row) row.hidden = !document.getElementById('require-approval').checked;
+    }
+}
+
+// Reviewer roles: the saved ones are selected, and the note says what staff should know about them.
+function cfkShowReviewers(saved) {
+    const select = document.getElementById('cfk-reviewers');
+    const note = document.getElementById('cfk-reviewers-note');
+    const ids = new Set(saved && Array.isArray(saved.ids) ? saved.ids.map(String) : []);
+    for (const option of Array.from(select.options || [])) option.selected = ids.has(option.value);
+    if (select.dispatchEvent) select.dispatchEvent(new Event('change'));
+    const lines = [];
+    const removed = Number(saved && saved.removed) || 0;
+    if (removed) lines.push(removed === 1 ? 'One saved role was removed from this server and no longer counts. Save to take it off the list.'
+        : removed + ' saved roles were removed from this server and no longer count. Save to take them off the list.');
+    const blind = saved && Array.isArray(saved.cannotSee) ? saved.cannotSee : [];
+    if (blind.length) lines.push(blind.map((name) => '@' + name).join(', ') + (blind.length === 1 ? ' cannot see the review channel, so its members will not find the buttons.' : ' cannot see the review channel, so their members will not find the buttons.') + ' Allow View Channel there in Discord.');
+    note.textContent = lines.join(' ');
+    note.hidden = !lines.length;
+    window.cfkReviewersShown = true;
 }
 document.getElementById('require-approval').addEventListener('change', cfsSyncReview);
 
@@ -238,6 +277,8 @@ async function saveConfessionConfig(event) {
         require_approval: document.getElementById('require-approval').checked,
         mod_channel_id: formData.get('mod_channel_id') || null
     };
+    // Only once the saved roles were shown: a page that could not load them must not save an empty list over them.
+    if (window.cfkReviewersShown) config.reviewer_role_ids = Array.from(document.getElementById('cfk-reviewers').selectedOptions || []).map((option) => option.value);
 
     try {
         const response = await fetch('/manage/<%= guild.id %>/confessions/config', {
@@ -246,10 +287,13 @@ async function saveConfessionConfig(event) {
             body: JSON.stringify(config)
         });
 
+        const data = await response.json().catch(() => ({}));
         const line = document.getElementById('cfs-save-status');
-        line.textContent = response.ok ? 'Saved' : 'Could not save the settings.';
+        line.textContent = !response.ok ? (data.error || 'Could not save the settings.')
+            : data.reviewerRolesSaved === false ? 'Saved, except the reviewer roles. Try those again in a few minutes.' : 'Saved';
         line.classList.toggle('is-ok', response.ok);
         line.classList.toggle('is-bad', !response.ok);
+        if (response.ok) loadConfessions();
     } catch (error) {
         console.error('Error saving config:', error);
         const line = document.getElementById('cfs-save-status');
@@ -258,14 +302,23 @@ async function saveConfessionConfig(event) {
     }
 }
 
-async function approveConfession(id) {
+/** Approve, posted with a content warning in view and the text hidden until a member clicks it. */
+async function approveWithWarning(id) {
+    const warning = await CFDialog.field('Approve with a content warning', 'Approve and post', {
+        label: 'Content warning', max: window.cfkWarningMax || 60, hint: 'For example: self-harm.',
+        text: 'Members read the warning above the confession. Its text stays hidden until they click it.'
+    });
+    if (warning) approveConfession(id, warning);
+}
+
+async function approveConfession(id, warning) {
     try {
-        const response = await fetch(`/manage/<%= guild.id %>/confessions/${id}/approve`, {
-            method: 'POST'
-        });
+        const response = await fetch(`/manage/<%= guild.id %>/confessions/${id}/approve`, warning
+            ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ warning }) }
+            : { method: 'POST' });
 
         if (response.ok) {
-            cfsSay('Confession approved and posted.', true);
+            cfsSay(warning ? 'Confession approved and posted with the warning.' : 'Confession approved and posted.', true);
             loadConfessions();
         } else {
             const data = await response.json().catch(() => ({}));

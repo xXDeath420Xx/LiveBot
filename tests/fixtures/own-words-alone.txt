@@ -556,3 +556,5 @@ voice reader enable voice
 voice reader my-voice voice
 watch play title
 words remove word
+# a fixed phrase typed to confirm, shown to nobody
+takeover execute waive-soak

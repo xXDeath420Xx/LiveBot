@@ -20,7 +20,7 @@ function db({ row = null, scan = 7, bots = [], answers = [], shapes = [] }) {
         if (/INSERT INTO takeover_profiles/.test(sql)) { saved.push(JSON.parse(params[1])); return [{}]; }
         if (/FROM guild_scans/.test(sql)) return [scan ? [{ id: scan }] : []];
         if (/SELECT name FROM guild_scan_bots/.test(sql)) return [bots.filter((b) => b.bot_id === params[1])];
-        if (/FROM guild_scan_bots/.test(sql)) return [bots];
+        if (/FROM guild_scan_bots/.test(sql)) return [bots.map((b) => ({ present: 1, ...b }))];
         if (/FROM takeover_questionnaire/.test(sql)) return [answers.map((item_key) => ({ item_key }))];
         if (/DISTINCT attributed_to/.test(sql)) { assert.match(sql, /attributed_by <> 'auto'/); return [shapes.filter((s) => s.by !== 'auto').map((s) => ({ attributed_to: s.to }))]; }
         if (/COUNT\(\*\) AS n FROM guild_scan_templates/.test(sql)) return [[{ n: 0 }]];
@@ -76,13 +76,17 @@ test('the spare roles are asked about by name', async () => {
 
 test('what staff confirmed by hand is read with a name, never an id', async () => {
     const g = { id: G, members: { cache: new Map([['7', { displayName: 'Robin' }]]) } };
+    const at = new Date(Date.now() - 3 * 86_400_000).toISOString();
     pool.execute = async () => [[
         { bot_id: 'a', snapshot: JSON.stringify({ parity_ack: { by: '7' } }) },
-        { bot_id: 'b', snapshot: { parity_ack: { by: '8' } } },
+        { bot_id: 'b', snapshot: { parity_ack: { by: '8', at, features: ['tts'] } } },
         { bot_id: 'c', snapshot: JSON.stringify({ extraction_ack: { by: '7' } }) },
         { bot_id: 'd', snapshot: '{' },
+        // Confirmed, then removed by us; confirmed, then seen gone: neither is about the bot that is here now.
+        { bot_id: 'e', snapshot: JSON.stringify({ parity_ack: { by: '7', at } }), retired_at: new Date(Date.now() - 86_400_000) },
+        { bot_id: 'f', snapshot: JSON.stringify({ parity_ack: { by: '7', at }, left_at: new Date(Date.now() - 86_400_000).toISOString() }) },
     ]];
-    assert.deepEqual([...await handConfirmed(g)], [['a', 'Robin'], ['b', 'staff']]);
+    assert.deepEqual([...await handConfirmed(g)], [['a', { by: 'Robin', features: [] }], ['b', { by: 'staff', features: ['tts'] }]]);
 });
 
 const ask = (name) => ({ q: { key: 'bot_streams', q: name }, name });

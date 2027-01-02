@@ -132,10 +132,22 @@ export async function loadDecisions(guildId) {
   // exist in the static set. An owner could answer every question on their page and the plan would
   // show none of it — while confidently displaying three answers about bots that are not in their
   // server at all, left over from an older form.
+  // silent: a set that cannot be read falls back to the reference list below, as before.
   const set = await getQuestionnaire(guildId).catch(() => null);
-  const questionSet = set?.decisions?.length ? set.decisions : QUESTIONS;
-  const catalogueSet = set?.catalogue?.length ? set.catalogue : CATALOGUE;
+  // A server that was never scanned has been asked nothing. It used to be counted against the reference list,
+  // which is one server's questions: "0 of 23 answered" about questions nobody here was ever shown.
+  const nothingAsked = set?.scanned === false;
+  const questionSet = nothingAsked ? [] : set?.decisions?.length ? set.decisions : QUESTIONS;
+  const catalogueSet = nothingAsked ? [] : set?.catalogue?.length ? set.catalogue : CATALOGUE;
   const askedKeys = new Set([...questionSet, ...catalogueSet].map(q => q.key));
+
+  // A question about roles that changed since it was last answered has a key of its own (subjectKeys in
+  // core/takeover-questionnaire.js). Everything below reads `spare_roles`, `roles_ok` and `sec_alt` by their
+  // first name, so that name is pointed at the answer to the question as it is asked now, or at nothing.
+  for (const q of questionSet) {
+    if (!q.base || q.base === q.key) continue;
+    if (by.has(q.key)) by.set(q.base, by.get(q.key)); else by.delete(q.base);
+  }
 
   const value = key => by.get(key)?.value ?? null;
   const note = key => {
@@ -177,7 +189,9 @@ export async function loadDecisions(guildId) {
     orphans: rows.filter(r => !askedKeys.has(r.item_key)).map(r => r.item_key),
     questions: { answered: answeredQuestions, total: questionSet.length },
     catalogue: { answered: answeredFeatures, total: catalogueSet.length },
-    complete: answeredQuestions === questionSet.length && answeredFeatures === catalogueSet.length,
+    // Nothing asked is not "answered in full".
+    complete: questionSet.length + catalogueSet.length > 0
+      && answeredQuestions === questionSet.length && answeredFeatures === catalogueSet.length,
     updatedAt: updatedAt || null,
 
     value,

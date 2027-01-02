@@ -25,7 +25,12 @@ async function answer(sql, params = []) {
     const q = String(sql).replace(/\s+/g, ' ').replace(/`/g, '').trim();
     let m;
     if ((m = /^SELECT .+ FROM dashboard_changes WHERE guild_id = \? AND id = \?/.exec(q))) return [db.changes.filter((c) => c.id === Number(params[1])), []];
-    if ((m = /^SELECT .+ FROM (\w+) WHERE guild_id = \?/.exec(q)) && (m[1] in DEFAULTS || m[1] === 'logging_config')) return [db.rows[m[1]] ? [{ ...db.rows[m[1]] }] : [], []];
+    if ((m = /^SELECT .+ FROM (\w+) WHERE guild_id = \?/.exec(q)) && (m[1] in DEFAULTS || m[1] === 'logging_config')) {
+        // "Is it switched on" (core/feature-setup.js) asks for the row only when its switch is on.
+        const on = /WHERE guild_id = \? AND (\w+) = 1 LIMIT \d+$/.exec(q);
+        if (on && !Number(db.rows[m[1]]?.[on[1]])) return [[], []];
+        return [db.rows[m[1]] ? [{ ...db.rows[m[1]] }] : [], []];
+    }
     if (q.startsWith('SELECT')) return [[], []];
     if ((m = /^INSERT INTO dashboard_changes \((.+?)\)/.exec(q))) {
         const row = { id: db.changes.length + 1, reverted_at: null };

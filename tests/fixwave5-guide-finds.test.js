@@ -90,7 +90,9 @@ test('H-803, H-806, H-809, H-810, H-811: labels say what the code does', () => {
     assert.match(src('dashboard/routes/features/content-management.js'), /configCache\.invalidate\('sticky_messages'/);
     assert.ok(!/last_message_id = NULL/.test(src('dashboard/routes/features/content-management.js')));
     assert.match(src('dashboard/server.js'), /saved_but_not_posted/);
-    assert.match(src('commands/admin/takeover.js'), /getBoolean\('waive-soak'\) \?\? false/);
+    // The wait is kept unless the phrase is typed: a text option, where it was a switch (tests/takeover-scenarios.test.js runs it).
+    assert.match(src('commands/admin/takeover.js'), /const waiveSoak = typedWaiver != null;/);
+    assert.doesNotMatch(src('commands/admin/takeover.js'), /getBoolean\('waive-soak'\)/);
     assert.ok(!/channels named `weather`/.test(src('commands/info/weather.js')));
     assert.match(src('events/voiceStateUpdate.js'), /category\.permissionOverwrites/);
     assert.match(src('events/voiceStateUpdate.js'), /\\\{username\\\}\/g/);

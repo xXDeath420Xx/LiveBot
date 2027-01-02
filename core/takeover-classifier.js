@@ -78,7 +78,7 @@ export const NON_FEATURES = Object.freeze({
  */
 const SIGNALS = {
   streams: [
-    // Streamcord: "xXDeath420Xx is now live on Twitch"; YAGPDB: "is currently streaming some X".
+    // Streamcord: "<name> is now live on Twitch"; YAGPDB: "is currently streaming some X".
     { re: /is now live on (twitch|youtube|kick)/i, w: 3, says: 'Go-live announcements' },
     { re: /is (currently )?streaming\b/i, w: 3, says: 'Go-live announcements' },
     { re: /\bis (now |back )?live\b/i, w: 2, says: 'Go-live announcements' },
@@ -117,7 +117,7 @@ const SIGNALS = {
     { re: /nickname changed/i, w: 3, says: 'Member update logs' },
     // "Member Joined | <user> | Account Age" — a log embed, not a welcome message. The account-age
     // field is what distinguishes the two, and it is the reason this outranks `welcome`.
-    { re: /^embed:member (joined|left)\b/i, w: 3, says: 'Join/leave logs' },
+    { re: /(?:^| ⟡ )embed:member (joined|left)\b/i, w: 3, says: 'Join/leave logs' },
     { re: /member (joined|left)\b/i, w: 2, says: 'Join/leave logs' },
     { re: /\baccount age\b/i, w: 1, says: 'Join/leave logs' },
     { re: /\bchannel (created|deleted|updated)\b/i, w: 2, says: 'Channel logs' },
@@ -132,7 +132,7 @@ const SIGNALS = {
     { re: /\|user\|moderator\|reason/i, w: 3, says: 'Moderation case logs' },
     { re: /has been (banned|kicked|muted|timed out|warned)/i, w: 3, says: 'Moderation actions' },
     // "Member Banned | <user>" — the other half of the case embed, posted to the log channel.
-    { re: /^embed:member (banned|unbanned|kicked|muted|warned|timed out)/i, w: 3, says: 'Moderation actions' },
+    { re: /(?:^| ⟡ )embed:member (banned|unbanned|kicked|muted|warned|timed out)/i, w: 3, says: 'Moderation actions' },
     { re: /member (banned|unbanned|kicked|muted|timed out)\b/i, w: 3, says: 'Moderation actions' },
     { re: /\bwarning \{n\}\b/i, w: 2, says: 'Warnings' },
     { re: /\b(automod|auto-?moderation)\b/i, w: 2, says: 'Automod actions' },
@@ -144,13 +144,13 @@ const SIGNALS = {
     { re: /\{user\} is leaving\b/i, w: 2, says: 'Leave messages' },
     { re: /welcome to (the )?\S/i, w: 3, says: 'Welcome messages' },
     { re: /welcome,? \{user\}/i, w: 3, says: 'Welcome messages' },
-    { re: /^embed:welcome/i, w: 3, says: 'Welcome messages' },
+    { re: /(?:^| ⟡ )embed:welcome/i, w: 3, says: 'Welcome messages' },
     { re: /thanks for joining/i, w: 2, says: 'Welcome messages' },
     { re: /(glad|great) to have you/i, w: 2, says: 'Welcome messages' },
     { re: /we now have \{n\} members/i, w: 2, says: 'Member-count greetings' },
     // Rules / info embeds are posted by the same module and are the same job: the standing text a
     // new member reads. Carried across as a message, not as config.
-    { re: /^embed:(community )?rules/i, w: 3, says: 'Rules & info posts' },
+    { re: /(?:^| ⟡ )embed:(community )?rules/i, w: 3, says: 'Rules & info posts' },
     { re: /\bno racism\b|\bbe respectful\b|\bhate speech\b/i, w: 2, says: 'Rules & info posts' },
   ],
 
@@ -199,7 +199,7 @@ const SIGNALS = {
   ],
 
   suggestions: [
-    { re: /^embed:suggestion/i, w: 3, says: 'Suggestions' },
+    { re: /(?:^| ⟡ )embed:suggestion/i, w: 3, says: 'Suggestions' },
     { re: /\bsuggestion #?\{n\}/i, w: 3, says: 'Suggestions' },
     { re: /(approved|denied|implemented) by/i, w: 2, says: 'Suggestion decisions' },
     { re: /\b(upvotes?|downvotes?)\b/i, w: 2, says: 'Suggestion voting' },
@@ -216,10 +216,10 @@ const SIGNALS = {
   polls: [
     // EasyPoll: "embed:**Question** Would you be interested in…". Carl-bot: "**member** asks: …" with
     // number reactions — that one was being read as a role panel full of dead buttons.
-    { re: /^embed:\*\*question\*\*/i, w: 3, says: 'Polls' },
+    { re: /(?:^| ⟡ )embed:\*\*question\*\*/i, w: 3, says: 'Polls' },
     { re: /^\*{0,2}[^\n*]{1,40}\*{0,2} asks: /i, w: 3, says: 'Polls' },
     { re: /\bpoll (ended|closed|results)\b/i, w: 3, says: 'Poll results' },
-    { re: /^embed:poll\b/i, w: 3, says: 'Polls' },
+    { re: /(?:^| ⟡ )embed:poll\b/i, w: 3, says: 'Polls' },
     { re: /\bstrawpoll\b/i, w: 3, says: 'Polls' },
     { re: /\bvotes?: \{n\}/i, w: 2, says: 'Polls' },
   ],
@@ -247,11 +247,10 @@ const SIGNALS = {
     { re: /\binventory\b/i, w: 1, says: 'Inventory' },
   ],
 
-  custom_commands: [
-    { re: /^WWW$/i, w: 3, says: 'Custom replies' },
-    { re: /[⣿⡏⢸⠉]/, w: 3, says: 'Custom replies' },
-    { re: /inch pp/i, w: 3, says: 'Custom replies' },
-  ],
+  // No phrase can say "custom command": the reply is whatever the server wrote. The three patterns that
+  // stood here fitted the replies of one server and nothing else. A custom command is known by the command
+  // that produced it (see classifyTemplate).
+  custom_commands: [],
 
   birthday: [
     { re: /\bhappy birthday\b/i, w: 3, says: 'Birthday announcements' },
@@ -348,7 +347,7 @@ const SIGNALS = {
 
   sticky: [
     { re: /\bsticky (message|note|post)\b/i, w: 3, says: 'Sticky messages' },
-    { re: /^embed:stickied message/i, w: 3, says: 'Sticky messages' },
+    { re: /(?:^| ⟡ )embed:stickied message/i, w: 3, says: 'Sticky messages' },
   ],
 
   stat_channels: [
@@ -474,7 +473,7 @@ const NON_FEATURE_SIGNALS = {
     { re: /^\S+™?\s+#[a-z0-9_-]+$/i, w: 3, says: 'The followed channel itself' },
     // A release-notes embed: a title that lists the release's headline items, then the same items
     // again as field names. "…, and More!" is the shape's own signature.
-    { re: /^embed:.{0,100}\band more!/i, w: 3, says: 'Product announcements' },
+    { re: /(?:^| ⟡ )embed:.{0,100}\band more!/i, w: 3, says: 'Product announcements' },
     { re: /\band more!/i, w: 1, says: 'Product announcements' },
   ],
   media: [
@@ -528,6 +527,29 @@ const TRIGGER_FEATURE = [
  * definite ANSWER to "what was this for?", which is what stops it sitting in the retirement gate.
  */
 const FUN_TRIGGERS = /^(meme|joke|8ball|dog|cat|gif|pp|ship|rate|roast|hug|pat|slap|say|echo|ascii|coinflip|flip|roll|dice|rps|fortune|advice|quote|inspire)$/i;
+/** The fun commands whose answer is a picture: a caption alone is the whole message. */
+const PICTURE_TRIGGERS = /^(meme|dog|cat|gif)$/i;
+
+/**
+ * Is this trigger a command, or a word somebody said?
+ *
+ * The scan keeps the short message a person wrote just before the bot posted. "/rank" (from the interaction),
+ * "!rank", "t!rank" and "pls meme" are commands. A bare word ("hello", "say", "cat", "top") is chat: it was counted as a
+ * command, so a reply that happened to follow it was credited to a feature, or cleared as a fun command.
+ */
+export const isCommandTrigger = (t) => typeof t === 'string' && !!t && !/^\{/.test(t)
+  // punctuation first (!rank, /rank), two words (pls meme), or a short letter prefix with its mark (t!rank, m!play)
+  && (/^[^a-z0-9\s]/i.test(t) || /^\S+\s+\S/.test(t) || /^[a-z]{1,3}![a-z0-9]/i.test(t));
+
+/**
+ * Is the shape a posted thing and nothing else: an attachment, a link, or no words at all? With `caption`,
+ * also one embed that has a title and no fields, which is how a picture command answers.
+ */
+function postedShape(text, caption = false) {
+  const bare = text.replace(/\{[a-z_]+\}/gi, ' ');
+  if (/^attachment$/i.test(text) || !/[a-z]{3}/i.test(bare.replace(/(^| )(embed|ui):/gi, ' '))) return true;
+  return caption && /^embed:[^|⟡]{1,200}$/i.test(text);
+}
 
 /** Prefixes a command can wear. `pls meme`, `!rank`, `/level`, `owo hunt`, `m!play`. */
 const stripPrefix = (t) => String(t ?? '')
@@ -543,6 +565,7 @@ const stripPrefix = (t) => String(t ?? '')
  * been posted there. Weight 1 on purpose: channel names are a convention, not a contract, and
  * plenty of servers put everything in #general. This breaks ties; it never decides anything alone.
  */
+const CHANNEL_HINT = 1;
 const CHANNEL_FEATURE = [
   [/\blogs?\b|audit|modlog/i, 'logging'],
   [/welcome|greet|arrival|lobby/i, 'welcome'],
@@ -645,7 +668,7 @@ export function classifyTemplate(sample, candidates = [], ctx = {}) {
   // never be auto-cleared: clearing it would hide the fact that the bot's evidence is incomplete.
   if (/^⚠ more than/.test(text)) return unknown;
 
-  const triggers = (ctx.triggers ?? []).filter(t => typeof t === 'string' && t && !/^\{/.test(t));
+  const triggers = (ctx.triggers ?? []).filter(isCommandTrigger);
   const commands = triggers.map(stripPrefix).filter(Boolean);
   const channels = ctx.channelNames ?? [];
 
@@ -678,17 +701,26 @@ export function classifyTemplate(sample, candidates = [], ctx = {}) {
       if (!re.test(cmd) || !candidates.includes(feature)) continue;
       bump(feature, 'feature', 4, says);
     }
-    if (FUN_TRIGGERS.test(cmd)) bump('media', 'non-feature', 4, `The \`${cmd}\` command`);
+    // A fun command says what the reply was for. It says "a posted image or link" only when the shape is one:
+    // an 8ball answer or a joke is text, and was cleared under that heading all the same. Text is one-off
+    // chatter, at a weight that any real reading of the text outranks.
+    if (FUN_TRIGGERS.test(cmd)) {
+      if (postedShape(text, PICTURE_TRIGGERS.test(cmd))) bump('media', 'non-feature', 4, `The \`${cmd}\` command`);
+      else bump('chatter', 'non-feature', 2, `The \`${cmd}\` command`);
+    }
   }
 
   // ── Where it was posted. A tiebreaker, never a decision. ───────────────────
+  // One point for a feature, however many channels or patterns agree: a shape posted in ten channels
+  // called "logs-…" got ten points, which is more than any sentence can score.
+  const hinted = new Set();
   for (const name of channels) {
     for (const [re, feature] of CHANNEL_FEATURE) {
-      if (!re.test(name) || !candidates.includes(feature)) continue;
+      if (hinted.has(feature) || !re.test(name) || !candidates.includes(feature)) continue;
       const existing = runners.find(r => r.key === feature && r.kind === 'feature');
       // Only ever strengthens a reading the TEXT already supports. On its own, a channel name is
       // not evidence of anything — plenty of servers post everything into #general.
-      if (existing) existing.total += 1;
+      if (existing) { existing.total += CHANNEL_HINT; hinted.add(feature); }
     }
   }
 
@@ -830,7 +862,7 @@ export function summariseBot(templates, candidates = []) {
 export function recoverCommands(templates, candidates = []) {
   const out = new Map();
   for (const t of templates ?? []) {
-    const triggers = asList(t.triggers).filter(x => typeof x === 'string' && x && !/^\{/.test(x));
+    const triggers = asList(t.triggers).filter(isCommandTrigger);
     if (!triggers.length) continue;
 
     const v = classifyTemplate(t.sample, candidates, { triggers, channelNames: asList(t.channelNames) });
@@ -850,4 +882,4 @@ export function recoverCommands(templates, candidates = []) {
   return [...out.values()].sort((a, b) => b.occurrences - a.occurrences);
 }
 
-export default { classifyTemplate, summariseBot, NON_FEATURES };
+export default { classifyTemplate, summariseBot, NON_FEATURES, isCommandTrigger };

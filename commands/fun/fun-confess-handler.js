@@ -120,7 +120,7 @@ export async function handleConfessModal(interaction) {
     );
     await recordSender(inserted.insertId, interaction.guild.id, interaction.user.id);
     recordConfession(interaction.guild.id, interaction.user.id);
-    // Tell staff in the review channel (dashboard "Review channel"), with Approve and Reject on the card.
+    // Tell staff in the review channel (dashboard "Review channel"), with the buttons to decide on the card.
     if (config.mod_channel_id) {
       const review = interaction.guild.channels.cache.get(config.mod_channel_id);
       if (review?.isTextBased?.()) {

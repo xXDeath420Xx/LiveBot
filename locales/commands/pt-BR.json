@@ -945,7 +945,7 @@
  "utilities.takeover.bots.description": "Liste os bots conhecidos presentes neste servidor",
  "utilities.takeover.execute.description": "Execute a migração INTEIRA de uma vez: config, painéis, tree fire e remoção de todos os bots atuais.",
  "utilities.takeover.execute.confirm.description": "Digite o nome do servidor EXATAMENTE para executar. Vazio = simulação (nada muda).",
- "utilities.takeover.execute.waive-soak.description": "Pule a espera de 24h de paridade nas remoções — só a espera, nunca as checagens (padrão: sim)",
+ "utilities.takeover.execute.waive-soak.description": "Digite SKIP SOAK para pular a espera de 24h. Só a espera, nunca as checagens de paridade",
  "utilities.takeover.execute.exclude.description": "IDs de bots a manter, separados por vírgula (após ver a simulação)",
  "utilities.channel-access.description": "Troque liberações por usuário por um cargo",
  "utilities.channel-access.scan.description": "Liste canais com acesso por usuário em vez de por cargo",
